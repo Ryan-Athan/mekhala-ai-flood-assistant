@@ -180,6 +180,7 @@ def get_realtime_weather(
                 "day": datetime.fromisoformat(date_text).strftime("%a"),
                 "icon": day_icon,
                 "condition": day_condition,
+                "weather_code": code,
                 "rain_probability": int(probs[i] or 0) if i < len(probs) else 0,
                 "rain_mm": round(float(sums[i] or 0), 1) if i < len(sums) else 0.0,
                 "temp_max": round(float(maxs[i] or 0)) if i < len(maxs) else 0,

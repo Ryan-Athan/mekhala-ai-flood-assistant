@@ -15,7 +15,9 @@ import utils.styling as styling
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 BRAND_NAME = "Mekhala"
-APP_TITLE = "Mekhala | AI Flood Risk Detection"
+APP_TITLE = "Mekhala | AI Flood Risk Detection & Response"
+PROJECT_DISPLAY_TITLE = "AI-Powered Flood Prediction & Analysis Web Application"
+PROJECT_TAGLINE = "Flood prediction, image analysis and emergency guidance"
 LOGO_PATH = PROJECT_ROOT / "assets" / "mekhala_logo.png"
 
 
@@ -193,7 +195,7 @@ section[data-testid="stSidebar"] div[data-testid="stVerticalBlock"] {
     display: flex;
     align-items: center;
     gap: 12px;
-    margin: 72px 0 78px 16px;
+    margin: 72px 0 58px 16px;
     padding: 0;
 }
 
@@ -335,6 +337,42 @@ section[data-testid="stSidebar"] label[data-baseweb="radio"]:hover {
     backdrop-filter: blur(18px) saturate(180%);
     -webkit-backdrop-filter: blur(18px) saturate(180%);
 }
+
+/* Clean, full-width product header. Keeps feature page titles as the main focus. */
+.mk-app-header {
+    width: 100%;
+    margin: 0 0 2.35rem 0;
+    padding: 0.95rem 1.15rem 1rem 1.15rem;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.25rem;
+    background: rgba(250, 250, 250, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.46);
+    box-shadow: 0 10px 30px rgba(0, 49, 82, 0.045);
+    backdrop-filter: blur(18px) saturate(155%);
+    -webkit-backdrop-filter: blur(18px) saturate(155%);
+}
+
+.mk-app-header-title {
+    margin: 0;
+    color: #003152;
+    font-size: clamp(0.98rem, 1.45vw, 1.16rem);
+    line-height: 1.2;
+    font-weight: 900;
+    letter-spacing: -0.02em;
+}
+
+.mk-app-header-subtitle {
+    margin: 0;
+    color: rgba(0, 49, 82, 0.68);
+    font-size: 0.76rem;
+    line-height: 1.35;
+    font-weight: 650;
+    text-align: right;
+    white-space: nowrap;
+}
 </style>
         """,
         unsafe_allow_html=True,
@@ -363,6 +401,27 @@ body,
    PHONE + TABLET ENGINE
 ================================ */
 @media (max-width: 900px) {
+    .mk-app-header {
+        margin: 0 0 1.5rem 0 !important;
+        padding: 0.85rem 0.95rem !important;
+        border-radius: 14px !important;
+        flex-direction: column !important;
+        align-items: flex-start !important;
+        gap: 0.28rem !important;
+    }
+
+    .mk-app-header-title {
+        font-size: 0.96rem !important;
+        line-height: 1.28 !important;
+    }
+
+    .mk-app-header-subtitle {
+        font-size: 0.69rem !important;
+        line-height: 1.4 !important;
+        text-align: left !important;
+        white-space: normal !important;
+    }
+
     section[data-testid="stSidebar"] {
         display: none !important;
         width: 0 !important;
@@ -966,6 +1025,20 @@ def render_desktop_sidebar(active_page: str) -> str:
 
     return selected_page
 
+
+def render_app_header() -> None:
+    """Render a minimal product-level header without replacing page-specific titles."""
+    st.markdown(
+        f"""
+        <div class="mk-app-header" role="banner" aria-label="Application title">
+            <div class="mk-app-header-title">{PROJECT_DISPLAY_TITLE}</div>
+            <div class="mk-app-header-subtitle">{PROJECT_TAGLINE}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def get_active_page() -> str:
     page_names = list(PAGE_OPTIONS.keys())
     query_page = _get_query_page()
@@ -1009,6 +1082,9 @@ def main() -> None:
         st.session_state._last_query_page = selected_page
         _set_query_page(selected_page)
         st.rerun()
+
+    # Compact global product identity; each feature keeps its original title and layout.
+    render_app_header()
 
     PAGE_OPTIONS[st.session_state.active_page]["renderer"]()
 

@@ -1,5 +1,5 @@
 {
-  "class_names": [
+  "classes": [
     "Flood",
     "Non_Flood",
     "Unrelated"

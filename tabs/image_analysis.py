@@ -1136,6 +1136,23 @@ def _inject_image_analysis_css() -> None:
                 pointer-events: none !important;
             }
         }
+
+.ia-recent-empty{
+    min-height:124px;
+    border-radius:12px;
+    border:1px dashed rgba(255,255,255,.50);
+    background:rgba(255,255,255,.10);
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    justify-content:center;
+    text-align:center;
+    padding:18px;
+    color:rgba(0,49,82,.62);
+}
+.ia-recent-empty strong{font-size:13px;color:#003152;margin-bottom:5px}
+.ia-recent-empty span{font-size:11px;line-height:1.45}
+
 </style>
         """
     )
@@ -1188,21 +1205,17 @@ def _sample_label_class(label: str) -> str:
         return "ia-label-high"
     if value == "medium":
         return "ia-label-medium"
-    if value == "low":
+    if value in {"non-flood", "non_flood", "low"}:
         return "ia-label-low"
     if value in {"not relevant", "unrelated"}:
         return "ia-label-uploaded"
-    if value in {"flood detected", "high risk"}:
+    if value in {"flood", "flood detected"}:
         return "ia-label-high"
     return "ia-label-uploaded"
 
 
 def _normalize_single_result(raw: dict[str, Any] | None, file_name: str = "") -> dict[str, Any]:
-    """Normalize only values actually returned by the image classifier.
-
-    The trained image model is a 3-class classifier (Flood / Non_Flood / Unrelated).
-    Do not invent water coverage, severity, or confidence when the backend did not return them.
-    """
+    """Normalize honest outputs from the 3-class image classifier."""
     raw = raw or {}
 
     def first(*keys, default=None):
@@ -1212,7 +1225,18 @@ def _normalize_single_result(raw: dict[str, Any] | None, file_name: str = "") ->
                 return value
         return default
 
-    predicted = str(first("classification", "predicted_class", "class_name", "class", "label", "prediction", default="")).strip()
+    predicted = str(
+        first(
+            "classification",
+            "predicted_class",
+            "class_name",
+            "class",
+            "label",
+            "prediction",
+            default="",
+        )
+    ).strip()
+
     token = predicted.lower().replace("-", "_").replace(" ", "_")
     if token in {"flood", "flooded"}:
         category = "Flood"
@@ -1221,9 +1245,7 @@ def _normalize_single_result(raw: dict[str, Any] | None, file_name: str = "") ->
     elif token in {"unrelated", "not_relevant", "irrelevant"}:
         category = "Unrelated"
     else:
-        # Older service versions may return flood_detected/risk_level instead of a class name.
-        detected = str(first("flood_detected", default="")).lower()
-        category = "Flood" if detected == "yes" else "Non_Flood" if detected == "no" else "Unknown"
+        category = "Unknown"
 
     confidence = first("confidence", "confidence_score", "probability", "score")
     try:
@@ -1234,66 +1256,67 @@ def _normalize_single_result(raw: dict[str, Any] | None, file_name: str = "") ->
     except (TypeError, ValueError):
         confidence = None
 
-    backend_risk = first("risk_level", "severity")
-    if category == "Unrelated":
-        risk_level = "Not Relevant"
-        flood_detected = "Not assessed"
+    confidence_level = str(first("confidence_level", default="")).strip()
+    if not confidence_level:
+        if confidence is None:
+            confidence_level = "Not available"
+        elif confidence >= 80:
+            confidence_level = "High"
+        elif confidence >= 60:
+            confidence_level = "Medium"
+        else:
+            confidence_level = "Low"
+
+    backend_status = str(first("assessment_status", "risk_level", default="")).strip()
+
+    if category == "Flood":
+        flood_detected = str(first("flood_detected", default="Yes"))
+        assessment_status = backend_status or "Flood Detected"
     elif category == "Non_Flood":
-        risk_level = "Low" if not backend_risk else str(backend_risk)
-        flood_detected = "No"
-    elif category == "Flood":
-        risk_level = str(backend_risk) if backend_risk else "Flood Detected"
-        flood_detected = "Yes"
-    else:
-        risk_level = "Unable to Assess"
+        flood_detected = str(first("flood_detected", default="No"))
+        assessment_status = backend_status or "No Flood Detected"
+    elif category == "Unrelated":
         flood_detected = "Not assessed"
+        assessment_status = "Not Relevant"
+    else:
+        flood_detected = "Not assessed"
+        assessment_status = backend_status or "Unable to Assess"
 
-    water = first("water_coverage", "water_coverage_percent", "coverage_percent")
-    try:
-        water = int(round(float(water))) if water is not None else None
-        if water is not None:
-            water = max(0, min(100, water))
-    except (TypeError, ValueError):
-        water = None
-
-    road_impact = first("road_impact", "access_impact")
     context = first("context", "what_happening", "description")
+    if not context:
+        if category == "Flood":
+            context = "Visible flood-related conditions were classified in the uploaded image."
+        elif category == "Non_Flood":
+            context = "No visible flood condition was classified in the uploaded image."
+        elif category == "Unrelated":
+            context = "The uploaded image is not relevant to flood-condition analysis."
+        else:
+            context = "The image could not be assessed reliably."
+
     actions = first("recommendations", "what_you_should_do", "actions")
     if isinstance(actions, str):
         actions = [actions]
     elif not isinstance(actions, list):
         actions = []
 
-    if not context:
-        if category == "Flood":
-            context = "Flood conditions were detected in the uploaded image. Use the image result together with local observations and official warnings."
-        elif category == "Non_Flood":
-            context = "No flood condition was detected in the uploaded image. Continue monitoring if weather or water levels are changing."
-        elif category == "Unrelated":
-            context = "This image is not relevant to flood-condition analysis. Upload a clear photo of a road, street, river, drainage area, or visible floodwater."
-        else:
-            context = "The image could not be assessed reliably. Try another clear image showing the surrounding ground or water conditions."
-
-    if not actions:
-        if category == "Flood":
-            actions = ["Avoid entering visible floodwater", "Check local flood warnings", "Use a safer route or move to higher ground if conditions worsen"]
-        elif category == "Non_Flood":
-            actions = ["Continue normal monitoring", "Reassess if rainfall or water levels increase"]
-        elif category == "Unrelated":
-            actions = ["Upload a flood-related field image", "Include roads, ground, drainage, riverbanks, or visible water"]
-        else:
-            actions = ["Upload a clearer image", "Make sure the scene is visible and not heavily blurred or obstructed"]
+    probabilities = first("probabilities", default={})
+    if not isinstance(probabilities, dict):
+        probabilities = {}
 
     return {
         "file_name": file_name,
         "classification": category,
         "flood_detected": flood_detected,
-        "risk_level": risk_level,
+        "assessment_status": assessment_status,
+        # Keep this key for compatibility with the rest of the page.
+        "risk_level": assessment_status,
         "confidence": confidence,
-        "water_coverage": water,
-        "road_impact": road_impact,
+        "confidence_level": confidence_level,
+        "water_coverage": None,
+        "road_impact": None,
         "context": str(context),
         "recommendations": [str(x) for x in actions if str(x).strip()],
+        "probabilities": probabilities,
     }
 
 
@@ -1303,46 +1326,44 @@ def _summarize_many_results(results: list[dict[str, Any]]) -> dict[str, Any]:
             "uploaded_count": 0,
             "classification": "No Image",
             "flood_detected": "Not assessed",
+            "assessment_status": "No Image",
             "risk_level": "No Image",
             "confidence": None,
+            "confidence_level": "Not available",
             "water_coverage": None,
             "road_impact": None,
-            "context": "Upload one or more JPG, PNG, or JPEG images to start a flood-condition assessment.",
+            "context": "Upload a JPG, PNG, or JPEG image to start flood-condition classification.",
             "recommendations": ["Upload a clear field image to begin"],
+            "probabilities": {},
         }
 
+    # The current UI analyzes one image at a time. Keep the summary safe if
+    # multi-image support is added later.
     def rank(item: dict[str, Any]) -> int:
         cls = item.get("classification")
-        if cls == "Flood": return 3
-        if cls == "Non_Flood": return 2
-        if cls == "Unrelated": return 1
+        if cls == "Flood":
+            return 3
+        if cls == "Non_Flood":
+            return 2
+        if cls == "Unrelated":
+            return 1
         return 0
 
     primary = max(results, key=rank)
-    relevant = [r for r in results if r.get("classification") != "Unrelated"]
-    confidences = [r["confidence"] for r in results if isinstance(r.get("confidence"), (int, float))]
-    coverages = [r["water_coverage"] for r in relevant if isinstance(r.get("water_coverage"), (int, float))]
-    classes = {r.get("classification") for r in results}
-
-    if classes == {"Unrelated"}:
-        classification = "Unrelated"
-        flood_detected = "Not assessed"
-        risk_level = "Not Relevant"
-    else:
-        classification = primary.get("classification", "Unknown")
-        flood_detected = primary.get("flood_detected", "Not assessed")
-        risk_level = primary.get("risk_level", "Unable to Assess")
 
     return {
         "uploaded_count": len(results),
-        "classification": classification,
-        "flood_detected": flood_detected,
-        "risk_level": risk_level,
-        "confidence": round(sum(confidences) / len(confidences)) if confidences else None,
-        "water_coverage": round(sum(coverages) / len(coverages)) if coverages else None,
-        "road_impact": primary.get("road_impact"),
+        "classification": primary.get("classification", "Unknown"),
+        "flood_detected": primary.get("flood_detected", "Not assessed"),
+        "assessment_status": primary.get("assessment_status", primary.get("risk_level", "Unable to Assess")),
+        "risk_level": primary.get("assessment_status", primary.get("risk_level", "Unable to Assess")),
+        "confidence": primary.get("confidence"),
+        "confidence_level": primary.get("confidence_level", "Not available"),
+        "water_coverage": None,
+        "road_impact": None,
         "context": primary.get("context", ""),
         "recommendations": primary.get("recommendations", []),
+        "probabilities": primary.get("probabilities", {}),
     }
 
 
@@ -1487,29 +1508,22 @@ def _render_plus_card(more_items: list[dict[str, str]]) -> None:
 
 def _recent_sample_items() -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     uploaded_items = list(st.session_state.analyzed_recent_images)
-    visible_uploaded = uploaded_items[:3]
-    hidden_uploaded = uploaded_items[3:]
-
-    visible: list[dict[str, str]] = visible_uploaded[:]
-
-    fallback_items = [
-        {"kind": "static", "key": "high", "label": "High Risk", "class": "ia-label-high"},
-        {"kind": "static", "key": "medium", "label": "Medium Risk", "class": "ia-label-medium"},
-        {"kind": "static", "key": "low", "label": "Low Risk", "class": "ia-label-low"},
-    ]
-
-    for item in fallback_items:
-        if len(visible) >= 3:
-            break
-        visible.append(item)
-
-    return visible[:3], hidden_uploaded
+    return uploaded_items[:3], uploaded_items[3:]
 
 
 def _render_recent_samples() -> None:
     _html('<div class="ia-samples-title">Recent Analyses</div>')
 
     visible, hidden = _recent_sample_items()
+
+    if not visible:
+        _html(
+            '<div class="ia-recent-empty">'
+            '<strong>No recent analyses yet</strong>'
+            '<span>Analyzed images will appear here after you run the classifier.</span>'
+            '</div>'
+        )
+        return
 
     row1 = st.columns(2, gap="small")
     row2 = st.columns(2, gap="small")
@@ -1525,12 +1539,6 @@ def _render_recent_samples() -> None:
         with col:
             if item is None:
                 _html('<div class="ia-plus-card"><span>+</span></div>')
-            elif item.get("kind") == "static":
-                _render_static_sample_card(
-                    key=item["key"],
-                    label=item["label"],
-                    label_class=item["class"],
-                )
             elif item.get("kind") == "plus":
                 _render_plus_card(hidden)
             else:
@@ -1614,24 +1622,27 @@ def _save_pending_to_recent(result: dict[str, Any]) -> None:
         return
 
     classification = str(result.get("classification", "Unknown"))
-    if classification == "Unrelated":
-        risk_label = "Not Relevant"
+    if classification == "Flood":
+        display_label = "Flood"
     elif classification == "Non_Flood":
-        risk_label = "Low Risk"
+        display_label = "Non-Flood"
+    elif classification == "Unrelated":
+        display_label = "Not Relevant"
     else:
-        risk_label = str(result.get("risk_level", "Flood Detected"))
+        display_label = "Unable to Assess"
 
     new_items = []
-
     for item in st.session_state.ia_pending_images:
         new_items.append(
             {
                 "src": _bytes_to_data_uri(item["data"], item["type"]),
-                "label": risk_label,
+                "label": display_label,
             }
         )
 
-    st.session_state.analyzed_recent_images = new_items + st.session_state.analyzed_recent_images
+    st.session_state.analyzed_recent_images = (
+        new_items + st.session_state.analyzed_recent_images
+    )[:12]
 
 
 def _render_upload_area() -> None:
@@ -1712,42 +1723,49 @@ def _render_results(result: dict[str, Any]) -> None:
         return
 
     classification = str(result.get("classification", "Unknown"))
-    risk_level = str(result.get("risk_level", "Unable to Assess"))
+    assessment_status = str(
+        result.get("assessment_status", result.get("risk_level", "Unable to Assess"))
+    )
     confidence = result.get("confidence")
-    water = result.get("water_coverage")
-    road = result.get("road_impact")
+    confidence_level = str(result.get("confidence_level", "Not available"))
 
-    if risk_level.lower() in {"high", "severe", "critical"}:
+    if assessment_status == "Flood Detected":
         status_class = "ia-red"
-    elif risk_level.lower() in {"medium", "moderate"}:
-        status_class = "ia-yellow"
-    elif risk_level.lower() in {"low", "no flood"}:
+    elif assessment_status == "No Flood Detected":
         status_class = "ia-green"
+    elif assessment_status == "Uncertain":
+        status_class = "ia-yellow"
     else:
         status_class = "ia-neutral"
 
-    if classification == "Flood" and risk_level == "Flood Detected":
-        status_class = "ia-red"
-    elif classification == "Unrelated":
-        status_class = "ia-neutral"
-
     detected = result.get("flood_detected", "Not assessed")
-    detected_class = "ia-red" if detected == "Yes" else "ia-green" if detected == "No" else "ia-neutral"
-    confidence_text = f"{int(confidence)}%" if isinstance(confidence, (int, float)) else "Not available"
-    water_text = f"{int(water)}%" if isinstance(water, (int, float)) else "Not available"
-    road_text = str(road) if road not in (None, "") else ("Potential" if classification == "Flood" else "Not indicated" if classification == "Non_Flood" else "Not assessed")
+    detected_class = (
+        "ia-red" if detected == "Yes"
+        else "ia-green" if detected == "No"
+        else "ia-neutral"
+    )
+
+    confidence_text = (
+        f"{int(confidence)}%"
+        if isinstance(confidence, (int, float))
+        else "Not available"
+    )
+
+    display_class = (
+        "Non-Flood" if classification == "Non_Flood"
+        else classification
+    )
 
     rows = [
+        ("Classification", display_class, status_class),
         ("Floodwater detected", str(detected), detected_class),
-        ("Assessment status", risk_level, status_class),
         ("Model confidence", confidence_text, "ia-dark"),
+        ("Confidence level", confidence_level, "ia-dark"),
     ]
-    # Coverage is shown transparently: only a real backend value gets a percentage.
-    rows.append(("Estimated water coverage", water_text, "ia-dark" if water is not None else "ia-muted"))
-    rows.append(("Road / access impact", road_text, "ia-dark"))
 
     condition_rows = "".join(
-        f'<div class="ia-condition-row"><span>{_safe(label)}</span><strong class="{cls}">{_safe(value)}</strong></div>'
+        f'<div class="ia-condition-row"><span>{_safe(label)}</span>'
+        f'<strong class="{cls}">{_safe(value)}</strong></div>'
         for label, value, cls in rows
     )
 
@@ -1760,33 +1778,49 @@ def _render_results(result: dict[str, Any]) -> None:
             "MONITOR": "ia-action-monitor",
             "ROUTINE": "ia-action-routine",
         }.get(priority, "ia-action-info")
+
         action_rows.append(
             f'<div class="ia-action-row"><span class="ia-action-num">{i:02d}</span>'
-            f'<div class="ia-action-content"><div class="ia-action-title">{_safe(action["title"])}</div>'
-            f'<div class="ia-action-desc">{_safe(action["description"])}</div></div>'
-            f'<span class="ia-action-priority {priority_class}">{_safe(priority)}</span></div>'
+            f'<div class="ia-action-content">'
+            f'<div class="ia-action-title">{_safe(action["title"])}</div>'
+            f'<div class="ia-action-desc">{_safe(action["description"])}</div>'
+            f'</div>'
+            f'<span class="ia-action-priority {priority_class}">'
+            f'{_safe(priority)}</span></div>'
         )
 
     analyzed_images = result.get("analyzed_images") or []
-    preview_html = (f'<div class="ia-result-preview"><img src="{_safe(analyzed_images[0])}" alt="Analyzed image"></div>' if analyzed_images else "")
+    preview_html = (
+        f'<div class="ia-result-preview">'
+        f'<img src="{_safe(analyzed_images[0])}" alt="Analyzed image">'
+        f'</div>'
+        if analyzed_images else ""
+    )
 
     _html(
         '<div class="ia-section-title">Analysis Results</div>'
         '<div class="ia-assessment-banner">'
         f'{preview_html}'
-        '<div><div class="ia-eyebrow">IMAGE ASSESSMENT</div>'
-        f'<div class="ia-assessment-title {status_class}">{_safe(risk_level)}</div>'
-        f'<div class="ia-assessment-copy">{_safe(result.get("context", ""))}</div></div>'
-        f'<div class="ia-metric"><strong>{_safe(confidence_text)}</strong><span>Confidence</span></div>'
+        '<div><div class="ia-eyebrow">IMAGE CLASSIFICATION</div>'
+        f'<div class="ia-assessment-title {status_class}">'
+        f'{_safe(assessment_status)}</div>'
+        f'<div class="ia-assessment-copy">'
+        f'{_safe(result.get("context", ""))}</div></div>'
+        f'<div class="ia-metric"><strong>{_safe(confidence_text)}</strong>'
+        f'<span>{_safe(confidence_level)} confidence</span></div>'
         '</div>'
         '<div class="ia-prof-grid">'
-        '<div class="ia-prof-card"><h3>Detected Conditions</h3>'
+        '<div class="ia-prof-card"><h3>Classification Details</h3>'
         f'{condition_rows}'
-        '<div class="ia-observation"><span>Observed condition</span>'
+        '<div class="ia-observation"><span>Assessment</span>'
         f'<p>{_safe(result.get("context", ""))}</p></div></div>'
         '<div class="ia-prof-card"><h3>Recommended Actions</h3>'
         f'{"".join(action_rows)}</div></div>'
-        '<div class="ia-result-note">Model confidence describes classification certainty. Measurements marked “Not available” were not produced by the current image classifier; no placeholder percentage is inserted.</div>'
+        '<div class="ia-result-note">'
+        'This image model classifies Flood, Non-Flood, or Unrelated scenes. '
+        'Confidence shows classification certainty; it does not measure flood depth, '
+        'water coverage, or real-world severity.'
+        '</div>'
     )
 
 

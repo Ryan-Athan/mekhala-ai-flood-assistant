@@ -112,6 +112,95 @@ def ui_inputs_to_feature_row(ui_inputs: dict[str, Any]) -> pd.DataFrame:
     return pd.DataFrame([row], columns=FEATURE_ORDER)
 
 
+def _regional_rainfall_quantile(rain_mm: float) -> str:
+    """Map forecast rainfall in mm to a representative training-data quantile."""
+    rain_mm = max(0.0, float(rain_mm or 0.0))
+    if rain_mm < 1.0:
+        return "q05"
+    if rain_mm < 10.0:
+        return "q25"
+    if rain_mm < 30.0:
+        return "q75"
+    return "q95"
+
+
+def _regional_storm_quantile(rain_probability: float, weather_code: int) -> str:
+    """Map forecast storm/rain evidence to a representative storm-frequency quantile."""
+    prob = max(0.0, min(100.0, float(rain_probability or 0.0)))
+    code = int(weather_code or 0)
+
+    # Open-Meteo weather codes:
+    # 95/96/99 thunderstorm, 65/81/82 heavy rain/showers,
+    # 63/80 rain/showers, 51-61 drizzle/light rain.
+    if code in {95, 96, 99} or prob >= 80:
+        return "q95"
+    if code in {63, 65, 80, 81, 82} or prob >= 50:
+        return "q75"
+    if code in {51, 53, 55, 61} or prob >= 20:
+        return "q25"
+    return "q05"
+
+
+def regional_weather_to_feature_row(day: dict[str, Any]) -> pd.DataFrame:
+    """
+    Build one model input row for Regional Forecast.
+
+    Weather-derived features:
+      - rainfall -> based on forecast precipitation_sum (mm)
+      - storm_freq -> based on precipitation probability + weather code
+
+    Features not supplied by the weather API use q50 (median/neutral baseline):
+      - land_drainage
+      - river_mgmt
+      - dam_quality
+      - drainage
+      - coastal_risk
+
+    This lets Regional Forecast use the existing trained model without
+    pretending that the weather API contains infrastructure data.
+    """
+    quantiles = _load_quantiles()
+
+    required_columns = {"q05", "q25", "q50", "q75", "q95"}
+    if not required_columns.issubset(set(quantiles.columns)):
+        missing = sorted(required_columns.difference(set(quantiles.columns)))
+        raise ValueError(f"Quantile mapping is missing columns: {missing}")
+
+    rainfall_q = _regional_rainfall_quantile(day.get("rain_mm", 0))
+    storm_q = _regional_storm_quantile(
+        day.get("rain_probability", 0),
+        day.get("weather_code", 0),
+    )
+
+    row = {
+        "rainfall": float(quantiles.loc["rainfall", rainfall_q]),
+        "land_drainage": float(quantiles.loc["land_drainage", "q50"]),
+        "river_mgmt": float(quantiles.loc["river_mgmt", "q50"]),
+        "storm_freq": float(quantiles.loc["storm_freq", storm_q]),
+        "dam_quality": float(quantiles.loc["dam_quality", "q50"]),
+        "drainage": float(quantiles.loc["drainage", "q50"]),
+        "coastal_risk": float(quantiles.loc["coastal_risk", "q50"]),
+    }
+    return pd.DataFrame([row], columns=FEATURE_ORDER)
+
+
+def predict_regional_flood_risk(day: dict[str, Any]) -> dict[str, Any]:
+    """Use the saved trained regression model for one regional forecast day."""
+    model = _load_model()
+    row = regional_weather_to_feature_row(day)
+
+    probability = float(np.clip(model.predict(row)[0], 0.0, 1.0))
+    probability_percent = int(round(probability * 100))
+    risk_label = _risk_label(probability)
+
+    return {
+        "probability": probability_percent,
+        "probability_raw": probability,
+        "risk_label": risk_label,
+        "model_source": "flood_risk_predictor_model.pkl",
+    }
+
+
 def predict_flood_risk_from_ui(ui_inputs: dict[str, Any]) -> dict[str, Any]:
     model = _load_model()
     row = ui_inputs_to_feature_row(ui_inputs)

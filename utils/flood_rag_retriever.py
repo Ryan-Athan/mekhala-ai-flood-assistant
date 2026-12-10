@@ -1,176 +1,66 @@
 from __future__ import annotations
-
-import json
-from dataclasses import dataclass
+import json, math, re
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Iterable
-
-import joblib
-import pandas as pd
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
-
+from typing import Any
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DOCS_CSV = PROJECT_ROOT / "data" / "rag" / "flood_knowledge_documents.csv"
-DEFAULT_INDEX_PATH = PROJECT_ROOT / "models" / "flood_rag_retriever.pkl"
-DEFAULT_DOCS_JSON = PROJECT_ROOT / "models" / "flood_rag_documents.json"
+MODELS_DIR = PROJECT_ROOT / "models"
+DOCUMENT_FILES = [MODELS_DIR/"flood_rag_documents.json", MODELS_DIR/"flood_safety_knowledge_base.json", MODELS_DIR/"disaster_answer_kb.json"]
 
+def _flatten_strings(value: Any, prefix: str="") -> list[dict[str,str]]:
+    docs=[]
+    if isinstance(value,str):
+        t=value.strip()
+        if len(t)>=25: docs.append({"source":prefix or "knowledge","text":t})
+    elif isinstance(value,list):
+        for i,item in enumerate(value): docs.extend(_flatten_strings(item,f"{prefix}[{i}]" if prefix else str(i)))
+    elif isinstance(value,dict):
+        fields=[str(value[k]).strip() for k in ("answer","content","text","response","guidance","description") if isinstance(value.get(k),str)]
+        if fields:
+            joined=" ".join(x for x in fields if x)
+            if len(joined)>=25: docs.append({"source":str(value.get("title") or value.get("intent") or value.get("topic") or prefix or "knowledge"),"text":joined})
+        for k,item in value.items():
+            if k not in {"answer","content","text","response","guidance","description"}:
+                docs.extend(_flatten_strings(item,f"{prefix}.{k}" if prefix else str(k)))
+    return docs
 
-@dataclass
-class RetrievedDocument:
-    doc_id: str
-    intent: str
-    title: str
-    content_en: str
-    content_my: str
-    source_name: str
-    source_url: str
-    score: float
+@lru_cache(maxsize=1)
+def load_documents():
+    docs=[]; seen=set()
+    for path in DOCUMENT_FILES:
+        if not path.exists(): continue
+        try:
+            payload=json.loads(path.read_text(encoding="utf-8"))
+            for item in _flatten_strings(payload,path.name):
+                t=" ".join(item["text"].split()); key=t.casefold()
+                if t and key not in seen:
+                    seen.add(key); docs.append({"source":item["source"],"text":t})
+        except Exception:
+            pass
+    return docs
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "doc_id": self.doc_id,
-            "intent": self.intent,
-            "title": self.title,
-            "content_en": self.content_en,
-            "content_my": self.content_my,
-            "source_name": self.source_name,
-            "source_url": self.source_url,
-            "score": self.score,
-        }
+def _tokens(text):
+    return {x for x in re.findall(r"[A-Za-z0-9\u1000-\u109F]+",(text or "").lower()) if len(x)>2}
 
+def _overlap(query, doc):
+    q=_tokens(query); d=_tokens(doc)
+    if not q or not d: return 0.0
+    return len(q & d)/math.sqrt(len(q)*len(d))
 
-class FloodRAGRetriever:
-    """Small, local TF-IDF retriever for flood safety documents.
-
-    This is intentionally lightweight so it works inside Streamlit without a vector DB.
-    It retrieves relevant flood safety passages that can be sent to an LLM or to the
-    fallback response composer.
-    """
-
-    def __init__(self, documents: list[dict[str, Any]], vectorizer: TfidfVectorizer | None = None, matrix: Any | None = None):
-        self.documents = documents
-        self.vectorizer = vectorizer or TfidfVectorizer(
-            lowercase=True,
-            ngram_range=(1, 2),
-            min_df=1,
-            max_df=0.95,
-            strip_accents="unicode",
-        )
-        self.matrix = matrix
-
-    @staticmethod
-    def _document_text(document: dict[str, Any]) -> str:
-        return " ".join(
-            [
-                str(document.get("intent", "")),
-                str(document.get("title", "")),
-                str(document.get("content_en", "")),
-            ]
-        )
-
-    @classmethod
-    def from_csv(cls, csv_path: str | Path = DEFAULT_DOCS_CSV) -> "FloodRAGRetriever":
-        csv_path = Path(csv_path)
-        frame = pd.read_csv(csv_path).fillna("")
-        documents = frame.to_dict(orient="records")
-        retriever = cls(documents=documents)
-        retriever.fit()
-        return retriever
-
-    def fit(self) -> None:
-        corpus = [self._document_text(document) for document in self.documents]
-        self.matrix = self.vectorizer.fit_transform(corpus)
-
-    def save(self, index_path: str | Path = DEFAULT_INDEX_PATH, docs_json_path: str | Path = DEFAULT_DOCS_JSON) -> None:
-        index_path = Path(index_path)
-        docs_json_path = Path(docs_json_path)
-        index_path.parent.mkdir(parents=True, exist_ok=True)
-        docs_json_path.parent.mkdir(parents=True, exist_ok=True)
-
-        joblib.dump(
-            {
-                "vectorizer": self.vectorizer,
-                "matrix": self.matrix,
-            },
-            index_path,
-        )
-        docs_json_path.write_text(json.dumps(self.documents, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    @classmethod
-    def load(cls, index_path: str | Path = DEFAULT_INDEX_PATH, docs_json_path: str | Path = DEFAULT_DOCS_JSON) -> "FloodRAGRetriever":
-        index_path = Path(index_path)
-        docs_json_path = Path(docs_json_path)
-
-        if not index_path.exists() or not docs_json_path.exists():
-            retriever = cls.from_csv(DEFAULT_DOCS_CSV)
-            retriever.save(index_path, docs_json_path)
-            return retriever
-
-        payload = joblib.load(index_path)
-        documents = json.loads(docs_json_path.read_text(encoding="utf-8"))
-        return cls(
-            documents=documents,
-            vectorizer=payload["vectorizer"],
-            matrix=payload["matrix"],
-        )
-
-    def search(self, query: str, intent: str | None = None, top_k: int = 4) -> list[RetrievedDocument]:
-        if not query.strip():
-            query = intent or "flood safety"
-
-        if self.matrix is None:
-            self.fit()
-
-        query_parts = [query]
-        if intent:
-            query_parts.extend([intent, intent.replace("_", " ")])
-
-        query_vector = self.vectorizer.transform([" ".join(query_parts)])
-        scores = cosine_similarity(query_vector, self.matrix).ravel()
-
-        candidates: list[tuple[int, float]] = []
-        for index, score in enumerate(scores):
-            document = self.documents[index]
-            adjusted_score = float(score)
-            if intent and document.get("intent") == intent:
-                adjusted_score += 0.22
-            candidates.append((index, adjusted_score))
-
-        candidates.sort(key=lambda item: item[1], reverse=True)
-        top_candidates = candidates[: max(1, top_k)]
-
-        results: list[RetrievedDocument] = []
-        for index, score in top_candidates:
-            document = self.documents[index]
-            results.append(
-                RetrievedDocument(
-                    doc_id=str(document.get("id", "")),
-                    intent=str(document.get("intent", "")),
-                    title=str(document.get("title", "")),
-                    content_en=str(document.get("content_en", "")),
-                    content_my=str(document.get("content_my", "")),
-                    source_name=str(document.get("source_name", "")),
-                    source_url=str(document.get("source_url", "")),
-                    score=float(score),
-                )
-            )
-
-        return results
-
-
-def build_and_save_default_index() -> FloodRAGRetriever:
-    retriever = FloodRAGRetriever.from_csv(DEFAULT_DOCS_CSV)
-    retriever.save(DEFAULT_INDEX_PATH, DEFAULT_DOCS_JSON)
-    return retriever
-
-
-def load_default_retriever() -> FloodRAGRetriever:
-    return FloodRAGRetriever.load(DEFAULT_INDEX_PATH, DEFAULT_DOCS_JSON)
-
-
-if __name__ == "__main__":
-    retriever = build_and_save_default_index()
-    for result in retriever.search("what should I do during a flood", top_k=3):
-        print(result.score, result.intent, result.title)
+def retrieve_flood_knowledge(query: str, top_k: int=3):
+    docs=load_documents()
+    if not docs: return []
+    top_k=max(1,min(5,int(top_k)))
+    try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity
+        texts=[d["text"] for d in docs]
+        matrix=TfidfVectorizer(stop_words="english",ngram_range=(1,2)).fit_transform(texts+[query])
+        scores=cosine_similarity(matrix[-1],matrix[:-1])[0]
+        order=scores.argsort()[::-1][:top_k]
+        return [{"source":docs[int(i)]["source"],"text":docs[int(i)]["text"],"score":round(float(scores[int(i)]),4)} for i in order if float(scores[int(i)])>0.02]
+    except Exception:
+        scored=[{"source":d["source"],"text":d["text"],"score":_overlap(query,d["text"])} for d in docs]
+        scored.sort(key=lambda x:x["score"],reverse=True)
+        return [x for x in scored[:top_k] if x["score"]>0]

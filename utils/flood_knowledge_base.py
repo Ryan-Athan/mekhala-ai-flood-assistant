@@ -1,106 +1,20 @@
 from __future__ import annotations
+from typing import Dict, List
 
-import json
-from functools import lru_cache
-from pathlib import Path
-from typing import Any
-
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-KB_PATH = PROJECT_ROOT / "models" / "flood_safety_knowledge_base.json"
-MAPPING_PATH = PROJECT_ROOT / "models" / "intent_to_kb_mapping.json"
-
-
-def _safe_language(language: str | None) -> str:
-    if not language:
-        return "en"
-    language = language.lower().strip()
-    if language in {"my", "burmese", "mm", "mya"}:
-        return "my"
-    return "en"
-
-
-@lru_cache(maxsize=1)
-def load_knowledge_base() -> dict[str, Any]:
-    if not KB_PATH.exists():
-        raise FileNotFoundError(f"Knowledge base not found: {KB_PATH}")
-    return json.loads(KB_PATH.read_text(encoding="utf-8"))
-
-
-@lru_cache(maxsize=1)
-def load_intent_mapping() -> dict[str, str]:
-    if not MAPPING_PATH.exists():
-        return {}
-    return json.loads(MAPPING_PATH.read_text(encoding="utf-8"))
-
-
-def get_kb_intent(predicted_intent: str | None) -> str:
-    if not predicted_intent:
-        return "fallback"
-    mapping = load_intent_mapping()
-    return mapping.get(predicted_intent, predicted_intent if predicted_intent in load_knowledge_base().get("intents", {}) else "fallback")
-
-
-def get_knowledge_entry(predicted_intent: str | None) -> dict[str, Any]:
-    kb = load_knowledge_base()
-    kb_intent = get_kb_intent(predicted_intent)
-    return kb.get("intents", {}).get(kb_intent, kb.get("intents", {}).get("fallback", {}))
-
-
-def format_flood_answer(
-    predicted_intent: str | None,
-    language: str = "en",
-    include_steps: bool = True,
-    include_avoid: bool = True,
-    include_sources: bool = False,
-) -> dict[str, Any]:
-    """
-    Returns a response object for AI Flood Assistant.
-
-    predicted_intent comes from Step 2 classifier, keyword routing, or future RAG/LLM router.
-    language currently supports 'en' and 'my'. Other languages should be handled by the
-    Step 4 translation layer.
-    """
-    lang = _safe_language(language)
-    kb = load_knowledge_base()
-    entry = get_knowledge_entry(predicted_intent)
-
-    answer = entry.get("answer_templates", {}).get(lang) or entry.get("answer_templates", {}).get("en", "")
-    steps = entry.get("action_steps", {}).get(lang) or entry.get("action_steps", {}).get("en", [])
-    avoid = entry.get("avoid", {}).get(lang) or entry.get("avoid", {}).get("en", [])
-
-    parts = [answer.strip()]
-
-    if include_steps and steps:
-        heading = "Recommended actions:" if lang == "en" else "လုပ်သင့်သည့်အချက်များ:"
-        parts.append(heading)
-        parts.extend([f"{index + 1}. {step}" for index, step in enumerate(steps)])
-
-    if include_avoid and avoid:
-        heading = "Avoid:" if lang == "en" else "ရှောင်ရန်:"
-        parts.append(heading)
-        parts.extend([f"- {item}" for item in avoid])
-
-    source_details = []
-    if include_sources:
-        for source_id in entry.get("source_ids", []):
-            source = kb.get("source_catalog", {}).get(source_id)
-            if source:
-                source_details.append({"source_id": source_id, **source})
-
-    return {
-        "intent": get_kb_intent(predicted_intent),
-        "display_name": entry.get("display_name", "Fallback"),
-        "urgency": entry.get("urgency", "low"),
-        "language": lang,
-        "response": "\n".join(parts).strip(),
-        "sources": source_details,
-    }
-
-
-if __name__ == "__main__":
-    samples = ["flood_event", "road_transport", "flood_causes", "after_flood_cleanup", "unknown"]
-    for sample in samples:
-        result = format_flood_answer(sample, language="en", include_sources=True)
-        print("=" * 80)
-        print(result["intent"], result["display_name"], result["urgency"])
-        print(result["response"][:500])
+KNOWLEDGE: Dict[str, Dict[str, object]] = {
+    "during_flood":{"points":["Do not walk, swim, or drive through floodwater or fast-moving water.","Follow official warnings and move to higher ground or a designated shelter if evacuation is advised.","Stay away from fallen power lines, electrical equipment, drains, and unstable riverbanks.","Keep safe drinking water, medicines, identification, a phone, and emergency supplies with you."]},
+    "warning_signs":{"points":["Watch for official heavy-rain, flash-flood, river-level, dam, and evacuation warnings.","Rapidly rising water, overflowing drains, fast river flow, and water entering roads or low areas are important warning signs.","Do not wait for water to become deep before moving to a safer location when authorities advise evacuation."]},
+    "home_protection":{"points":["Keep drains and gutters clear where it is safe to do so.","Move important documents, medicines, electronics, and valuables above expected water level.","Use sandbags or other barriers only when they can be installed safely and do not block emergency access.","Know how to switch off electricity and gas safely if local authorities recommend it."]},
+    "evacuation":{"points":["Evacuate when local authorities advise it, when water is rising quickly, or when the route may soon become unsafe.","Use official evacuation routes and avoid flooded roads, bridges, underpasses, and fast-moving water.","Take essential medicines, identification, drinking water, a charged phone, and emergency supplies."]},
+    "emergency_kit":{"points":["Prepare drinking water, ready-to-eat food, essential medicines, first-aid supplies, identification copies, a flashlight, batteries, phone charging options, and hygiene items.","Store important items in waterproof bags or containers.","Include supplies for children, older adults, pets, or anyone with special medical needs."]},
+    "road_safety":{"points":["Never drive through a flooded road when water depth, road condition, or current strength is uncertain.","Turn around and use a safer route; floodwater can hide damaged roads, drains, debris, and strong currents.","Follow road closures and emergency instructions."]},
+    "electricity_safety":{"points":["Stay away from fallen power lines, wet electrical equipment, and flooded electrical rooms.","Do not touch switches or electrical appliances while standing in water.","Only disconnect power if it can be done safely and local guidance recommends it."]},
+    "safe_water":{"points":["Use bottled or officially confirmed safe water for drinking, cooking, and brushing teeth after flooding.","Do not assume clear-looking floodwater or tap water is safe if contamination is possible.","Follow local public-health instructions about boiling or treating water."]},
+    "cleanup":{"points":["Return only when authorities say it is safe.","Wear protective clothing and avoid direct contact with contaminated water, sewage, sharp debris, and damaged electrical systems.","Discard food that contacted floodwater and dry or clean affected areas as soon as it is safe."]},
+    "medical_help":{"points":["Seek urgent medical help for serious injury, breathing difficulty, electrical injury, severe bleeding, or suspected drowning.","Clean minor wounds with safe water and keep them covered.","Avoid floodwater when you have open wounds because contamination can increase infection risk."]},
+    "causes":{"points":["Flooding can result from heavy rainfall, river overflow, storm surge, poor drainage, dam or levee problems, and water accumulating in low-lying areas.","Local flood risk depends on weather, terrain, drainage, river conditions, infrastructure, and how quickly water can leave an area."]},
+    "general":{"points":["Monitor official warnings, avoid floodwater, prepare emergency supplies, and know a safe evacuation route.","Use local emergency guidance because real conditions can change quickly and differ by location."]},
+}
+def get_answer(intent: str) -> str:
+    item = KNOWLEDGE.get(intent) or KNOWLEDGE["general"]
+    return "\n".join(f"• {str(point)}" for point in item.get("points", []))

@@ -299,112 +299,99 @@ def _data_analyzed_text(metadata: dict[str, Any]) -> str:
     return "Flood / Non-Flood / Unrelated classes"
 
 
-def _risk_from_prediction(predicted_class: str, confidence: float) -> tuple[str, str, int, str, list[str]]:
-    """Convert raw model output into the UI fields expected by tabs/image_analysis.py.
+def _confidence_level(confidence: float | None) -> str:
+    if confidence is None:
+        return "Not available"
+    value = float(confidence)
+    if value >= 0.80:
+        return "High"
+    if value >= 0.60:
+        return "Medium"
+    return "Low"
 
-    Step 4 adds safer decision calibration:
-    - Very low confidence predictions are treated as "uncertain", not as a confirmed flood.
-    - Flood is shown as Medium/High only when the confidence is strong enough.
-    - Unrelated images are rejected clearly.
+
+def _assessment_from_prediction(
+    predicted_class: str,
+    confidence: float,
+) -> tuple[str, str, str, str, list[str]]:
+    """
+    Convert the 3-class model output into honest user-facing assessment fields.
+
+    Important:
+    - The model classifies Flood / Non_Flood / Unrelated.
+    - Confidence describes classification certainty.
+    - Confidence is NOT flood severity.
+    - This classifier does NOT measure flood depth, water coverage, or road damage.
     """
     label = str(predicted_class or "").strip()
-    conf_pct = int(round(float(confidence) * 100))
+    conf = max(0.0, min(1.0, float(confidence)))
+    conf_pct = int(round(conf * 100))
 
-    # Calibration thresholds. These are intentionally simple and easy to explain in the report.
     MIN_CONFIRMED_CONFIDENCE = 0.55
-    FLOOD_MEDIUM_CONFIDENCE = 0.60
-    FLOOD_HIGH_CONFIDENCE = 0.80
 
     if label == "Unrelated":
         return (
-            "No",
-            "Low",
-            0,
-            "The uploaded image appears unrelated to flood analysis. Please upload a clear outdoor photo of roads, ground, drainage, rivers, or flooded areas.",
+            "Not assessed",
+            "Not Relevant",
+            _confidence_level(conf),
+            "The uploaded image is not relevant to flood-condition analysis. Upload a clear outdoor image showing roads, ground, drainage, rivers, or visible water.",
             [
-                "Upload a flood-related image",
-                "Use a clear JPG, PNG, or JPEG photo",
-                "Avoid random objects, documents, screenshots, or unrelated photos",
+                "Upload a flood-related outdoor image",
+                "Keep the scene clear and well lit",
+                "Include roads, ground, drainage, riverbanks, or visible water",
             ],
         )
 
-    if float(confidence) < MIN_CONFIRMED_CONFIDENCE:
+    if conf < MIN_CONFIRMED_CONFIDENCE:
         return (
-            "No",
-            "Low",
-            0,
-            f"The model is not confident enough to make a confirmed flood decision. It predicted {label} with {conf_pct}% confidence, so this result should be treated as uncertain.",
+            "Not assessed",
+            "Uncertain",
+            _confidence_level(conf),
+            f"The model's top class is {label}, but confidence is only {conf_pct}%. The image should be treated as uncertain rather than a confirmed flood decision.",
             [
-                "Upload a clearer outdoor image",
-                "Make sure water, road, ground, drain, or river areas are visible",
-                "Do not rely on this low-confidence result for emergency decisions",
+                "Upload a clearer image of the same area",
+                "Keep the relevant ground or water area visible",
+                "Use official local warnings for safety decisions",
             ],
         )
 
     if label == "Flood":
-        if float(confidence) >= FLOOD_HIGH_CONFIDENCE:
-            return (
-                "Yes",
-                "High",
-                38,
-                "The image appears to show clear flood conditions. Water may be covering roads, ground areas, or access routes, so movement can be unsafe.",
-                [
-                    "Do not drive through floodwater",
-                    "Move to higher ground if the water is rising",
-                    "Follow local flood warnings and emergency guidance",
-                ],
-            )
-
-        if float(confidence) >= FLOOD_MEDIUM_CONFIDENCE:
-            return (
-                "Yes",
-                "Medium",
-                25,
-                "The model detected possible flood conditions with moderate confidence. Continue checking the area carefully and monitor rainfall.",
-                [
-                    "Avoid low-lying roads",
-                    "Prepare emergency supplies",
-                    "Monitor official flood updates",
-                ],
-            )
-
         return (
-            "No",
-            "Low",
-            0,
-            f"The model weakly predicted Flood with only {conf_pct}% confidence. This is not strong enough to confirm flooding.",
+            "Yes",
+            "Flood Detected",
+            _confidence_level(conf),
+            "The image classifier detected visible flood-related conditions in the uploaded scene.",
             [
-                "Upload a clearer image of the affected area",
-                "Check official local flood warnings",
-                "Use the Flood Risk Predictor page for environmental risk input",
+                "Avoid walking or driving through visible floodwater",
+                "Check current official flood warnings",
+                "Use a safer route or move to higher ground if conditions worsen",
             ],
         )
 
     if label == "Non_Flood":
         return (
             "No",
-            "Low",
-            6,
-            "The image does not show strong flood indicators. The area appears mostly non-flooded in the uploaded photo.",
+            "No Flood Detected",
+            _confidence_level(conf),
+            "The image classifier did not detect visible flood conditions in the uploaded scene.",
             [
-                "Continue monitoring rainfall",
-                "Keep nearby drains clear",
-                "Stay alert if weather conditions worsen",
+                "Continue monitoring if rainfall or water levels are changing",
+                "Check official warnings before travelling in severe weather",
+                "Analyze a newer image if visible conditions change",
             ],
         )
 
-    # Unknown/fallback label.
     return (
-        "No",
-        "Low",
-        0,
-        f"The model returned an unexpected class: {label}. Please upload a clearer flood-related image and test again.",
+        "Not assessed",
+        "Unable to Assess",
+        _confidence_level(conf),
+        f"The model returned an unexpected class: {label or 'Unknown'}.",
         [
-            "Check the image class mapping file in models/",
-            "Run python scripts/04_test_image_result_calibration.py",
-            "Retrain the model if class labels are incorrect",
+            "Upload another clear image",
+            "Verify the image-model files and class mapping",
         ],
     )
+
 
 def predict_uploaded_image(uploaded_file: Any) -> dict[str, Any]:
     torch, _ = _import_torch()
@@ -445,57 +432,76 @@ def analyze_uploaded_image(
     file_name: str = "",
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Return the result shape expected by tabs/image_analysis.py."""
+    """Return technically honest classification results for the Image Analysis UI."""
     detected_file_name = str(file_name or "").strip()
 
     if uploaded_file is not None and not detected_file_name:
         detected_file_name = str(getattr(uploaded_file, "name", "") or "").strip()
 
     if not detected_file_name:
-        detected_file_name = str(kwargs.get("name", "") or kwargs.get("filename", "") or "Uploaded image")
+        detected_file_name = str(
+            kwargs.get("name", "") or kwargs.get("filename", "") or "Uploaded image"
+        )
+
+    metadata = _load_metadata()
 
     try:
         prediction = predict_uploaded_image(uploaded_file)
         predicted_class = str(prediction["predicted_class"])
         confidence = float(prediction["confidence_float"])
-        metadata = dict(prediction.get("metadata", {}) or {})
+        metadata = dict(prediction.get("metadata", {}) or metadata)
 
-        flood_detected, risk_level, water_coverage, context, recommendations = _risk_from_prediction(
-            predicted_class=predicted_class,
-            confidence=confidence,
+        flood_detected, assessment_status, confidence_level, context, recommendations = (
+            _assessment_from_prediction(
+                predicted_class=predicted_class,
+                confidence=confidence,
+            )
         )
 
         return {
             "file_name": detected_file_name,
+            "classification": predicted_class,
+            "predicted_class": predicted_class,
             "flood_detected": flood_detected,
-            "risk_level": risk_level,
+            "assessment_status": assessment_status,
+            # Backward-compatible key used by the existing UI.
+            "risk_level": assessment_status,
             "confidence": int(round(confidence * 100)),
-            "water_coverage": water_coverage,
+            "confidence_level": confidence_level,
+            "water_coverage": None,
+            "road_impact": None,
             "context": context,
             "recommendations": recommendations,
+            "probabilities": prediction.get("probabilities", {}),
+            "model_source": prediction.get("model_source", ""),
             "model": metadata.get("model_name", "FloodMind Image Classifier"),
             "model_name": metadata.get("model_name", "FloodMind Image Classifier"),
             "accuracy": _model_accuracy_text(metadata),
             "data_analyzed": _data_analyzed_text(metadata),
-            "predicted_class": predicted_class,
-            "probabilities": prediction.get("probabilities", {}),
         }
 
     except Exception as error:
         return {
             "file_name": detected_file_name,
-            "flood_detected": "No",
-            "risk_level": "Low",
-            "confidence": 0,
-            "water_coverage": 0,
-            "context": f"The image AI model could not run. Technical error: {error}",
+            "classification": "Unknown",
+            "predicted_class": "Unknown",
+            "flood_detected": "Not assessed",
+            "assessment_status": "Unable to Assess",
+            "risk_level": "Unable to Assess",
+            "confidence": None,
+            "confidence_level": "Not available",
+            "water_coverage": None,
+            "road_impact": None,
+            "context": "The image could not be analyzed. Please try another image or verify that the trained image-model files are available.",
             "recommendations": [
-                "Check that Step 2 model files exist inside models/",
-                "Check that PyTorch is installed in the active virtual environment",
-                "Run python scripts/03_test_image_app_integration.py",
+                "Try another clear JPG, PNG, or JPEG image",
+                "Verify the image-model files in the models folder",
             ],
+            "probabilities": {},
+            "technical_error": str(error),
             "model": metadata.get("model_name", "FloodMind Image Classifier"),
             "model_name": metadata.get("model_name", "FloodMind Image Classifier"),
-            "accuracy": "Unavailable",
-            "data_analyzed": "Unavailable",
+            "accuracy": _model_accuracy_text(metadata),
+            "data_analyzed": _data_analyzed_text(metadata),
         }
+

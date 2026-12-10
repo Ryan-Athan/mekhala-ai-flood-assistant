@@ -253,11 +253,30 @@ def _render_local() -> None:
                 st.rerun()
 
 
-def _forecast_risk(day: dict, rolling_mm: float) -> tuple[int,str]:
-    mm=float(day.get("rain_mm",0)); prob=float(day.get("rain_probability",0))
-    score=min(96, round(12 + min(mm,80)*0.72 + prob*0.22 + min(rolling_mm,120)*0.16))
-    label="Low" if score<35 else "Moderate" if score<60 else "High" if score<80 else "Severe"
-    return score,label
+def _forecast_risk(day: dict, rolling_mm: float = 0.0) -> tuple[int, str]:
+    """Regional Forecast uses the saved trained flood-risk regression model."""
+    try:
+        from utils.flood_risk_model_service import predict_regional_flood_risk
+
+        result = predict_regional_flood_risk(day)
+        score = max(0, min(100, int(result.get("probability", 0))))
+        model_label = str(result.get("risk_label", "Low Risk"))
+
+        if model_label == "High Risk":
+            label = "High"
+        elif model_label == "Medium Risk":
+            label = "Moderate"
+        else:
+            label = "Low"
+
+        return score, label
+    except Exception:
+        # Safe fallback only if the trained model cannot run.
+        mm = max(0.0, float(day.get("rain_mm", 0) or 0))
+        prob = max(0.0, min(100.0, float(day.get("rain_probability", 0) or 0)))
+        score = min(95, round(min(mm, 80) * 0.90 + prob * 0.22))
+        label = "Low" if score < 45 else "Moderate" if score < 55 else "High"
+        return score, label
 
 
 def _render_regional() -> None:
@@ -308,7 +327,7 @@ def _render_regional() -> None:
 
         peak = max(enriched, key=lambda x: x[1]) if enriched else ({}, 0, "Low")
         avg = round(sum(x[1] for x in enriched) / len(enriched)) if enriched else 0
-        avg_label = "Low Risk" if avg < 35 else "Medium Risk" if avg < 60 else "High Risk" if avg < 80 else "Severe Risk"
+        avg_label = "Low Risk" if avg < 45 else "Medium Risk" if avg < 55 else "High Risk"
         pal = RISK_PALETTE[avg_label]
         total = sum(float(x[0].get("rain_mm", 0)) for x in enriched)
 
@@ -320,12 +339,12 @@ def _render_regional() -> None:
             f'<div class="fi-kpis"><div class="fi-kpi"><div class="fi-kpi-l">Forecast rainfall</div><div class="fi-kpi-v">{total:.1f} mm</div></div>'
             f'<div class="fi-kpi"><div class="fi-kpi-l">Highest-risk day</div><div class="fi-kpi-v">{_safe(peak[0].get("day","—"))}</div></div>'
             f'<div class="fi-kpi"><div class="fi-kpi-l">Peak risk</div><div class="fi-kpi-v">{peak[1]}%</div></div></div>'
-            '<div class="fi-explain">This weather-based outlook uses forecast rainfall and precipitation probability. Local river, drainage and ground conditions can change actual flood risk.</div></div>'
+            '<div class="fi-explain">This regional outlook combines forecast weather with neutral baseline values for local factors that are not available from the weather service. Actual river, drainage and ground conditions can change flood risk.</div></div>'
         )
 
         cards = []
         for d, score, label in enriched:
-            color = "#168A55" if label == "Low" else "#D69216" if label == "Moderate" else "#E76F28" if label == "High" else "#C83C46"
+            color = "#168A55" if label == "Low" else "#D69216" if label == "Moderate" else "#E76F28"
             cards.append(
                 f'<div class="fi-day"><div class="fi-day-date">{_safe(d.get("date",""))}</div>'
                 f'<div class="fi-day-icon">{_safe(d.get("icon","☁️"))}</div>'

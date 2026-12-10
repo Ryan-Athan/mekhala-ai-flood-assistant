@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+
+from utils.mekhala_guardrails import get_mekhala_guardrail_response
+from utils.translation_service import detect_language, translate_text, is_mostly_english
 import base64
 import re
 import time
@@ -21,7 +24,7 @@ except Exception:
 AI_NAME = "Mekhala"
 AI_DISPLAY_NAME = "Mekhala AI"
 USER_ICON = "👤"
-CHAT_ENGINE_VERSION = "mekhala_guarded_logo_chat_v6_15_lang"
+CHAT_ENGINE_VERSION = "mekhala_guarded_rag_multilingual_v6"
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 LOGO_PATH = PROJECT_ROOT / "assets" / "mekhala_logo.png"
@@ -211,216 +214,16 @@ QUICK_PROMPTS = [
 # ============================================================
 
 def _detect_language_simple(text: str) -> str:
-    """Detect the user's language for 15-language Mekhala guardrails."""
-    value = text.strip()
-    lowered = value.lower()
-
-    # Script-based detection first.
-    if re.search(r"[\u0E00-\u0E7F]", value):
-        return "th"
-    if re.search(r"[\u1000-\u109F]", value):
-        return "my"
-    if re.search(r"[\u3040-\u30FF]", value):
-        return "ja"
-    if re.search(r"[\u4E00-\u9FFF]", value):
-        return "zh-CN"
-    if re.search(r"[\uAC00-\uD7AF]", value):
-        return "ko"
-    if re.search(r"[\u0600-\u06FF]", value):
-        return "ar"
-    if re.search(r"[\u0900-\u097F]", value):
-        return "hi"
-    if re.search(r"[\u0980-\u09FF]", value):
-        return "bn"
-
-    # Strong phrase hints for Latin-script languages.
-    latin_hints = {
-        "fr": [
-            "quel est ton nom", "quel est votre nom", "ton nom", "votre nom",
-            "qui es-tu", "qui êtes-vous", "inondation", "inondations",
-            "pluie", "tempête", "évacuation", "urgence", "eau",
-        ],
-        "es": [
-            "cómo te llamas", "como te llamas", "cuál es tu nombre", "cual es tu nombre",
-            "tu nombre", "quién eres", "quien eres", "inundación", "inundaciones",
-            "lluvia", "tormenta", "evacuación", "emergencia", "agua",
-        ],
-        "de": [
-            "wie heißt du", "wie heisst du", "wie ist dein name", "dein name", "wer bist du",
-            "überschwemmung", "ueberschwemmung", "hochwasser", "regen", "sturm",
-            "evakuierung", "notfall", "wasser",
-        ],
-        "id": [
-            "nama kamu", "nama anda", "siapa kamu", "banjir", "hujan", "badai",
-            "evakuasi", "darurat", "jalan", "air",
-        ],
-        "vi": [
-            "tên bạn", "ten ban", "bạn tên", "ban ten", "bạn là ai", "ban la ai",
-            "lũ", "lụt", "mưa", "bão", "sơ tán", "khẩn cấp", "nước",
-        ],
-        "ms": [
-            "nama awak", "nama anda", "siapa awak", "banjir", "hujan", "ribut",
-            "pemindahan", "kecemasan", "jalan", "air",
-        ],
-        "en": [
-            "what is your name", "what's your name", "your name", "who are you",
-            "flood", "flooding", "rain", "storm", "evacuation", "emergency",
-        ],
-    }
-
-    for lang, phrases in latin_hints.items():
-        if any(phrase in lowered for phrase in phrases):
-            return lang
-
-    # langdetect fallback for other Latin-script questions.
-    try:
-        from langdetect import detect
-
-        detected = detect(value)
-        if detected in {"zh-cn", "zh-tw", "zh"}:
-            return "zh-CN"
-        if detected in {"en", "fr", "es", "de", "id", "vi", "ms", "ar", "hi", "bn", "th", "ja", "ko"}:
-            return detected
-    except Exception:
-        pass
-
-    return "en"
-
+    return detect_language(text)
 
 def _translate_text(text: str, target_lang: str) -> str:
-    """Translate if deep-translator is available. Fallback safely to original text."""
     if not text or target_lang == "en":
         return text
-
-    target_map = {
-        "zh": "zh-CN",
-        "zh-CN": "zh-CN",
-        "my": "my",
-        "th": "th",
-        "hi": "hi",
-        "bn": "bn",
-        "id": "id",
-        "vi": "vi",
-        "ja": "ja",
-        "ko": "ko",
-        "fr": "fr",
-        "es": "es",
-        "ar": "ar",
-        "de": "de",
-        "ms": "ms",
-    }
-
-    try:
-        from deep_translator import GoogleTranslator
-
-        target = target_map.get(target_lang, target_lang)
-        return GoogleTranslator(source="auto", target=target).translate(text)
-    except Exception:
-        return text
-
+    translated = translate_text(text, target_lang, "auto")
+    return translated or text
 
 def _looks_mostly_english(text: str) -> bool:
-    letters = re.findall(r"[A-Za-z]", text)
-    non_ascii = re.findall(r"[^\x00-\x7F]", text)
-    return len(letters) >= 12 and len(non_ascii) < 4
-
-
-NAME_PATTERNS = [
-    r"\bwhat\s+is\s+your\s+name\b",
-    r"\bwhat's\s+your\s+name\b",
-    r"\byour\s+name\b",
-    r"\bwho\s+are\s+you\b",
-    r"\btell\s+me\s+your\s+name\b",
-    r"\bmay\s+i\s+know\s+your\s+name\b",
-
-    # French
-    r"\bquel\s+est\s+ton\s+nom\b",
-    r"\bquel\s+est\s+votre\s+nom\b",
-    r"\bton\s+nom\b",
-    r"\bvotre\s+nom\b",
-    r"\bqui\s+es\s+tu\b",
-    r"\bqui\s+êtes\s+vous\b",
-    r"\bqui\s+etes\s+vous\b",
-
-    # Spanish
-    r"\bc[oó]mo\s+te\s+llamas\b",
-    r"\bcu[aá]l\s+es\s+tu\s+nombre\b",
-    r"\btu\s+nombre\b",
-    r"\bqui[eé]n\s+eres\b",
-
-    # German
-    r"\bwie\s+hei[ßs]t\s+du\b",
-    r"\bwie\s+ist\s+dein\s+name\b",
-    r"\bdein\s+name\b",
-    r"\bwer\s+bist\s+du\b",
-
-    # Indonesian / Malay / Vietnamese
-    r"\bnama\s+kamu\b",
-    r"\bnama\s+anda\b",
-    r"\bnama\s+awak\b",
-    r"\bsiapa\s+kamu\b",
-    r"\bsiapa\s+awak\b",
-    r"\bt[eê]n\s+b[aạ]n\b",
-    r"\bb[aạ]n\s+t[eê]n\b",
-    r"\bb[aạ]n\s+l[aà]\s+ai\b",
-]
-
-NAME_KEYWORDS_ANY_LANG = [
-    # Burmese
-    "နာမည်", "မင်းကဘယ်သူ", "မင်းဘယ်သူ", "သင်ကဘယ်သူ",
-    # Thai
-    "คุณชื่อ", "ชื่ออะไร", "คุณคือใคร", "เธอคือใคร",
-    # Japanese
-    "名前", "お名前", "あなたは誰", "君は誰",
-    # Chinese
-    "你是谁", "叫什么", "名字", "你的名字",
-    # Korean
-    "이름", "누구",
-    # Hindi
-    "आपका नाम", "तुम्हारा नाम", "आप कौन",
-    # Bengali
-    "আপনার নাম", "তোমার নাম", "আপনি কে",
-    # Arabic
-    "ما اسمك", "اسمك", "من أنت",
-]
-
-FLOOD_KEYWORDS = [
-    # English
-    "flood", "flooding", "flooded", "flash flood", "water level", "heavy rain", "rainfall",
-    "storm", "monsoon", "cyclone", "typhoon", "hurricane", "river overflow", "drainage",
-    "evacuate", "evacuation", "emergency kit", "safe water", "road safety", "electricity",
-    "power line", "cleanup", "clean up", "sandbag", "levee", "dam", "sewage", "mudslide",
-    # Burmese
-    "ရေကြီး", "ရေမြုပ်", "ရေလွှမ်း", "မိုးကြီး", "မိုးရွာ", "မုန်တိုင်း", "ဘေးလွတ်ရာ",
-    "ရွှေ့ပြောင်း", "အရေးပေါ်", "ရေသန့်", "လျှပ်စစ်", "လမ်း", "မြစ်ရေ", "ရေတက်",
-    # Thai
-    "น้ำท่วม", "ฝนตกหนัก", "ฝน", "พายุ", "ระดับน้ำ", "อพยพ", "ฉุกเฉิน", "น้ำสะอาด",
-    "ไฟฟ้า", "ถนน", "แม่น้ำ", "เตือนภัย",
-    # Chinese
-    "洪水", "水灾", "暴雨", "撤离", "疏散", "预警", "积水", "河水", "应急",
-    # Hindi
-    "बाढ़", "बारिश", "तूफान", "निकासी", "आपातकाल", "बचाव", "सड़क", "पानी",
-    # Bengali
-    "বন্যা", "বৃষ্টি", "ঝড়", "সরিয়ে", "জরুরি", "উদ্ধার", "রাস্তা", "পানি",
-    # Indonesian
-    "banjir", "hujan", "badai", "evakuasi", "darurat", "penyelamatan", "jalan", "air",
-    # Vietnamese
-    "lũ", "lụt", "mưa", "bão", "sơ tán", "khẩn cấp", "cứu hộ", "đường", "nước",
-    # Japanese
-    "洪水", "浸水", "大雨", "避難", "台風", "河川", "氾濫", "警報", "水害", "非常用",
-    # Korean
-    "홍수", "침수", "폭우", "대피", "태풍", "경보", "비상",
-    # French
-    "inondation", "inondations", "pluie", "tempête", "evacuation", "évacuation", "urgence", "secours", "route", "eau",
-    # Spanish
-    "inundación", "inundacion", "inundaciones", "lluvia", "tormenta", "evacuación", "evacuacion", "emergencia", "rescate", "carretera", "agua",
-    # Arabic
-    "فيض", "فيضان", "فيضانات", "مطر", "عاصفة", "إخلاء", "طوارئ", "إنقاذ", "طريق", "ماء",
-    # German
-    "überschwemmung", "ueberschwemmung", "hochwasser", "regen", "sturm", "evakuierung", "notfall", "rettung", "straße", "strasse", "wasser",
-    # Malay
-    "banjir", "hujan", "ribut", "pemindahan", "kecemasan", "menyelamat", "jalan", "air",
-]
+    return is_mostly_english(text)
 
 def _is_name_question(text: str) -> bool:
     lowered = text.lower().strip()
@@ -441,30 +244,8 @@ def _is_flood_related(text: str) -> bool:
 
 
 def _guardrail_response(user_message: str) -> Optional[Dict[str, str]]:
-    language = _detect_language_simple(user_message)
-
-    if _is_name_question(user_message):
-        response = NAME_GUIDANCE_BY_LANG.get(language)
-        if not response:
-            response = _translate_text(NAME_GUIDANCE_EN, language)
-        return {
-            "response": response,
-            "language": language,
-            "source": "mekhala_guardrail_name",
-        }
-
-    if not _is_flood_related(user_message):
-        response = SCOPE_GUIDANCE_BY_LANG.get(language)
-        if not response:
-            response = _translate_text(SCOPE_GUIDANCE_EN, language)
-        return {
-            "response": response,
-            "language": language,
-            "source": "mekhala_guardrail_scope",
-        }
-
-    return None
-
+    result = get_mekhala_guardrail_response(user_message)
+    return result if isinstance(result, dict) else None
 
 def _get_mekhala_response(user_message: str, history: List[Dict[str, str]]) -> Dict[str, str]:
     """Apply strict FloodMind/Mekhala scope before calling the base chatbot engine."""
