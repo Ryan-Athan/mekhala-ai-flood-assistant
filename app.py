@@ -62,7 +62,7 @@ PAGE_OPTIONS = {
         # "icon": "🌊",
         "renderer": render_flood_risk_predictor,
     },
-    "AI Flood Assistant": {
+    "AI Flood Assistance": {
         # "icon": "🤖",
         "renderer": render_ai_assistant,
     },
