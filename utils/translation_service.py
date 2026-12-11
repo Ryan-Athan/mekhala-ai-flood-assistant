@@ -28,6 +28,19 @@ LANGDETECT_MAP = {
     "fr": "fr", "es": "es", "ar": "ar", "de": "de", "en": "en",
 }
 
+GOOGLE_TRANSLATOR_CODE_MAP = {
+    "zh": "zh-CN",
+}
+
+LANGUAGE_HINTS = {
+    "fr": ["inondation", "crue", "évacuation", "eau potable", "conduire", "route inondée"],
+    "es": ["inundación", "inundacion", "evacuación", "agua potable", "conducir", "carretera inundada"],
+    "de": ["hochwasser", "überschwemmung", "ueberschwemmung", "evakuierung", "fahren", "auto", "straße", "strasse", "überflutet"],
+    "vi": ["lũ", "lụt", "ngập", "sơ tán"],
+    "id": ["banjir", "evakuasi", "mengungsi", "jalan tergenang", "terjadi", "harus dilakukan", "mengemudi", "tergenang", "mobil"],
+    "ms": ["banjir", "pemindahan", "pusat pemindahan", "jalan dinaiki air", "semasa", "perlu buat", "berlaku", "memandu", "kereta", "ditenggelami air"],
+}
+
 SCOPE_RESPONSES = {
     "en": "I can only help with flood-related questions using Mekhala's flood-safety knowledge base, such as flood warnings, preparedness, evacuation, road and electricity safety, safe water, emergency kits, and flood cleanup.",
     "my": "Mekhala ရဲ့ flood-safety knowledge base ကိုအခြေခံပြီး ရေကြီးမှုနဲ့သက်ဆိုင်တဲ့ မေးခွန်းတွေကိုပဲ ကူညီပေးနိုင်ပါတယ်။ ရေကြီးသတိပေးချက်၊ ကြိုတင်ပြင်ဆင်မှု၊ ဘေးလွတ်ရာရွှေ့ပြောင်းမှု၊ လမ်းနှင့်လျှပ်စစ်ဘေးကင်းရေး၊ သန့်ရှင်းသောရေ၊ အရေးပေါ်ပစ္စည်းအိတ်နဲ့ ရေကြီးပြီးနောက် သန့်ရှင်းရေးတို့ကို မေးနိုင်ပါတယ်။",
@@ -94,9 +107,23 @@ def detect_language(text: str) -> str:
     if re.search(r"[\u3040-\u30FF]", value): return "ja"
     if re.search(r"[\uAC00-\uD7AF]", value): return "ko"
     if re.search(r"[\u0600-\u06FF]", value): return "ar"
-    if re.search(r"[\u0900-\u097F]", value): return "hi"
+    # Bengali uses the Devanagari danda punctuation (U+0964) too, so
+    # check Bengali letters before the broader Devanagari block.
     if re.search(r"[\u0980-\u09FF]", value): return "bn"
+    if re.search(r"[\u0900-\u097F]", value): return "hi"
     if re.search(r"[\u4E00-\u9FFF]", value): return "zh"
+
+    lowered = value.casefold()
+    hint_scores = {
+        language: sum(1 for hint in hints if hint.casefold() in lowered)
+        for language, hints in LANGUAGE_HINTS.items()
+    }
+    if hint_scores:
+        best = max(hint_scores, key=hint_scores.get)
+        if hint_scores[best] > 0:
+            if not (best in {"id", "ms"} and lowered.strip() == "banjir"):
+                return best
+
     try:
         from langdetect import detect
         detected = _normalize_code(detect(value))
@@ -105,6 +132,13 @@ def detect_language(text: str) -> str:
     except Exception:
         pass
     return "en"
+
+def _provider_code(language: str) -> str:
+    if language == "auto":
+        return "auto"
+    normalized = _normalize_code(language)
+    return GOOGLE_TRANSLATOR_CODE_MAP.get(normalized, normalized)
+
 
 def translate_text(text: str, target_lang: str, source_lang: str = "auto") -> str:
     if not text:
@@ -115,9 +149,15 @@ def translate_text(text: str, target_lang: str, source_lang: str = "auto") -> st
         return text
     try:
         from deep_translator import GoogleTranslator
-        return str(GoogleTranslator(source=source, target=target).translate(text) or "").strip()
+        return str(
+            GoogleTranslator(
+                source=_provider_code(source),
+                target=_provider_code(target),
+            ).translate(text) or ""
+        ).strip()
     except Exception:
         return ""
+
 
 def translate_to_english(text: str, source_lang: str) -> str:
     if source_lang == "en":

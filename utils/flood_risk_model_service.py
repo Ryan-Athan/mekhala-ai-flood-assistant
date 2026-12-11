@@ -12,6 +12,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 MODEL_PATH = ROOT_DIR / "models" / "flood_risk_predictor_model.pkl"
 METADATA_PATH = ROOT_DIR / "models" / "flood_risk_predictor_metadata.json"
 QUANTILES_PATH = ROOT_DIR / "data" / "processed" / "flood_risk_feature_quantiles.csv"
+UI_MAPPING_PATH = ROOT_DIR / "data" / "processed" / "flood_risk_feature_ui_mapping.json"
 
 FEATURE_ORDER = [
     "rainfall",
@@ -33,23 +34,39 @@ UI_TO_FEATURE = {
     "drainage_quality": "drainage",
 }
 
-# This maps your 4 slider positions to representative values from the training distribution.
-SLIDER_INDEX_TO_QUANTILE = {
-    0: "q05",
-    1: "q25",
-    2: "q75",
-    3: "q95",
+# Safe fallback if the JSON mapping file is missing.
+DEFAULT_UI_VALUE_TO_QUANTILE = {
+    "rainfall": {"0": "q05", "1": "q25", "2": "q75", "3": "q95"},
+    "weather_worse": {"0": "q05", "1": "q50", "2": "q95", "3": "q50"},
+    "area_type": {"0": "q95", "1": "q50", "2": "q05", "3": "q50"},
+    "coast_distance": {"0": "q05", "1": "q50", "2": "q95", "3": "q50"},
+    "river_control": {"0": "q95", "1": "q50", "2": "q05", "3": "q50"},
+    "dam_condition": {"0": "q95", "1": "q50", "2": "q05", "3": "q50"},
+    "drainage_quality": {"0": "q95", "1": "q50", "2": "q05", "3": "q50"},
 }
 
 _model_cache = None
 _quantiles_cache = None
 _metadata_cache = None
+_ui_mapping_cache = None
 
 
 def _load_model():
     global _model_cache
     if _model_cache is None:
-        _model_cache = joblib.load(MODEL_PATH)
+        if not MODEL_PATH.exists():
+            raise FileNotFoundError(
+                "Flood risk model is missing. Run: "
+                "python scripts/00_rebuild_flood_risk_model_local.py"
+            )
+        try:
+            _model_cache = joblib.load(MODEL_PATH)
+        except (ModuleNotFoundError, ImportError, AttributeError) as exc:
+            raise RuntimeError(
+                "The saved flood-risk model is not compatible with this "
+                "computer's scikit-learn version. Rebuild it locally with: "
+                "python scripts/00_rebuild_flood_risk_model_local.py"
+            ) from exc
     return _model_cache
 
 
@@ -65,6 +82,18 @@ def _load_metadata() -> dict[str, Any]:
     if _metadata_cache is None:
         _metadata_cache = json.loads(METADATA_PATH.read_text(encoding="utf-8"))
     return _metadata_cache
+
+
+def _load_ui_mapping() -> dict[str, Any]:
+    global _ui_mapping_cache
+    if _ui_mapping_cache is None:
+        if UI_MAPPING_PATH.exists():
+            _ui_mapping_cache = json.loads(UI_MAPPING_PATH.read_text(encoding="utf-8"))
+        else:
+            _ui_mapping_cache = {
+                "ui_value_to_quantile": DEFAULT_UI_VALUE_TO_QUANTILE
+            }
+    return _ui_mapping_cache
 
 
 def _risk_label(probability: float) -> str:
@@ -84,7 +113,7 @@ def _actions_for_risk(risk_label: str) -> list[dict[str, str]]:
         ]
     if risk_label == "Medium Risk":
         return [
-            {"icon": "📢", "title": "Notify Residents", "text": "Send early warning notifications to residents in Flood Risk Zone to stay alert and monitor updates."},
+            {"icon": "📢", "title": "Notify Residents", "text": "Send early warning notifications to residents in flood-risk zones to stay alert and monitor updates."},
             {"icon": "🛡️", "title": "Prepare Flood Barriers", "text": "Check and prepare flood gates and barriers in case water levels rise."},
             {"icon": "⛑️", "title": "Standby Emergency Teams", "text": "Keep response teams ready for quick deployment."},
         ]
@@ -95,25 +124,45 @@ def _actions_for_risk(risk_label: str) -> list[dict[str, str]]:
     ]
 
 
+def _quantile_for_ui_value(ui_key: str, selected_index: int) -> str:
+    mapping = _load_ui_mapping().get(
+        "ui_value_to_quantile",
+        DEFAULT_UI_VALUE_TO_QUANTILE,
+    )
+    feature_map = mapping.get(ui_key, DEFAULT_UI_VALUE_TO_QUANTILE[ui_key])
+    return str(feature_map.get(str(selected_index), "q50"))
+
+
 def ui_inputs_to_feature_row(ui_inputs: dict[str, Any]) -> pd.DataFrame:
-    """Convert your Streamlit slider dict to the exact model feature row."""
+    """Convert UI semantic choices to the exact trained-model feature row."""
     quantiles = _load_quantiles()
-    row = {}
+    row: dict[str, float] = {}
 
     for ui_key, feature_name in UI_TO_FEATURE.items():
         try:
             selected_index = int(ui_inputs.get(ui_key, 1))
         except (TypeError, ValueError):
             selected_index = 1
+
         selected_index = max(0, min(3, selected_index))
-        quantile_col = SLIDER_INDEX_TO_QUANTILE[selected_index]
+        quantile_col = _quantile_for_ui_value(ui_key, selected_index)
         row[feature_name] = float(quantiles.loc[feature_name, quantile_col])
 
     return pd.DataFrame([row], columns=FEATURE_ORDER)
 
 
+def ui_mapping_details(ui_inputs: dict[str, Any]) -> dict[str, str]:
+    details: dict[str, str] = {}
+    for ui_key in UI_TO_FEATURE:
+        try:
+            selected_index = max(0, min(3, int(ui_inputs.get(ui_key, 1))))
+        except (TypeError, ValueError):
+            selected_index = 1
+        details[ui_key] = _quantile_for_ui_value(ui_key, selected_index)
+    return details
+
+
 def _regional_rainfall_quantile(rain_mm: float) -> str:
-    """Map forecast rainfall in mm to a representative training-data quantile."""
     rain_mm = max(0.0, float(rain_mm or 0.0))
     if rain_mm < 1.0:
         return "q05"
@@ -125,13 +174,8 @@ def _regional_rainfall_quantile(rain_mm: float) -> str:
 
 
 def _regional_storm_quantile(rain_probability: float, weather_code: int) -> str:
-    """Map forecast storm/rain evidence to a representative storm-frequency quantile."""
     prob = max(0.0, min(100.0, float(rain_probability or 0.0)))
     code = int(weather_code or 0)
-
-    # Open-Meteo weather codes:
-    # 95/96/99 thunderstorm, 65/81/82 heavy rain/showers,
-    # 63/80 rain/showers, 51-61 drizzle/light rain.
     if code in {95, 96, 99} or prob >= 80:
         return "q95"
     if code in {63, 65, 80, 81, 82} or prob >= 50:
@@ -142,29 +186,12 @@ def _regional_storm_quantile(rain_probability: float, weather_code: int) -> str:
 
 
 def regional_weather_to_feature_row(day: dict[str, Any]) -> pd.DataFrame:
-    """
-    Build one model input row for Regional Forecast.
+    """Build model input for Regional Forecast.
 
-    Weather-derived features:
-      - rainfall -> based on forecast precipitation_sum (mm)
-      - storm_freq -> based on precipitation probability + weather code
-
-    Features not supplied by the weather API use q50 (median/neutral baseline):
-      - land_drainage
-      - river_mgmt
-      - dam_quality
-      - drainage
-      - coastal_risk
-
-    This lets Regional Forecast use the existing trained model without
-    pretending that the weather API contains infrastructure data.
+    Rainfall and storm evidence come from the forecast.
+    Unknown local infrastructure/topography factors stay at q50 neutral.
     """
     quantiles = _load_quantiles()
-
-    required_columns = {"q05", "q25", "q50", "q75", "q95"}
-    if not required_columns.issubset(set(quantiles.columns)):
-        missing = sorted(required_columns.difference(set(quantiles.columns)))
-        raise ValueError(f"Quantile mapping is missing columns: {missing}")
 
     rainfall_q = _regional_rainfall_quantile(day.get("rain_mm", 0))
     storm_q = _regional_storm_quantile(
@@ -185,18 +212,13 @@ def regional_weather_to_feature_row(day: dict[str, Any]) -> pd.DataFrame:
 
 
 def predict_regional_flood_risk(day: dict[str, Any]) -> dict[str, Any]:
-    """Use the saved trained regression model for one regional forecast day."""
     model = _load_model()
     row = regional_weather_to_feature_row(day)
-
     probability = float(np.clip(model.predict(row)[0], 0.0, 1.0))
-    probability_percent = int(round(probability * 100))
-    risk_label = _risk_label(probability)
-
     return {
-        "probability": probability_percent,
+        "probability": int(round(probability * 100)),
         "probability_raw": probability,
-        "risk_label": risk_label,
+        "risk_label": _risk_label(probability),
         "model_source": "flood_risk_predictor_model.pkl",
     }
 
@@ -204,42 +226,49 @@ def predict_regional_flood_risk(day: dict[str, Any]) -> dict[str, Any]:
 def predict_flood_risk_from_ui(ui_inputs: dict[str, Any]) -> dict[str, Any]:
     model = _load_model()
     row = ui_inputs_to_feature_row(ui_inputs)
+
     probability = float(np.clip(model.predict(row)[0], 0.0, 1.0))
     probability_percent = int(round(probability * 100))
     risk_label = _risk_label(probability)
 
     if risk_label == "Low Risk":
-        explanation = f"AI model predicts a low flood probability of {probability_percent}%. Conditions are mostly stable, but monitoring should continue."
-        predicted_peak = "06:45 AM"
+        explanation = (
+            f"AI model predicts a low flood probability of {probability_percent}%. "
+            "Current selected conditions are comparatively safer, but monitoring should continue."
+        )
     elif risk_label == "Medium Risk":
-        explanation = f"AI model predicts a moderate flood probability of {probability_percent}%. Conditions suggest flooding is possible if rainfall or drainage pressure increases."
-        predicted_peak = "04:30 AM"
+        explanation = (
+            f"AI model predicts a moderate flood probability of {probability_percent}%. "
+            "Flooding is possible if weather, water levels or local conditions worsen."
+        )
     else:
-        explanation = f"AI model predicts a high flood probability of {probability_percent}%. Immediate preparation is recommended because flood conditions may develop soon."
-        predicted_peak = "02:15 AM"
-
-    confidence = max(82, min(97, 88 + int(abs(probability_percent - 50) / 3)))
+        explanation = (
+            f"AI model predicts a high flood probability of {probability_percent}%. "
+            "The selected conditions indicate elevated flood risk and preparation is recommended."
+        )
 
     return {
         "probability": probability_percent,
         "probability_raw": probability,
         "risk_label": risk_label,
-        "confidence": confidence,
-        "predicted_peak": predicted_peak,
+        "confidence": None,
+        "confidence_note": "No calibrated per-prediction confidence is claimed; use held-out model evaluation metrics.",
+        "predicted_peak": "Monitor current conditions",
         "explanation": explanation,
         "actions": _actions_for_risk(risk_label),
         "model_source": "flood_risk_predictor_model.pkl",
+        "mapped_quantiles": ui_mapping_details(ui_inputs),
     }
 
 
 if __name__ == "__main__":
     demo = {
         "rainfall": 2,
-        "weather_worse": 1,
-        "area_type": 2,
-        "coast_distance": 3,
-        "river_control": 3,
-        "dam_condition": 1,
-        "drainage_quality": 2,
+        "weather_worse": 2,
+        "area_type": 0,
+        "coast_distance": 2,
+        "river_control": 0,
+        "dam_condition": 0,
+        "drainage_quality": 0,
     }
     print(predict_flood_risk_from_ui(demo))

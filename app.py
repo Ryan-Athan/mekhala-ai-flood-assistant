@@ -156,6 +156,12 @@ section[data-testid="stSidebar"] {
     width: 285px !important;
     min-width: 285px !important;
     max-width: 285px !important;
+
+    /* Keep desktop navigation visible even when Streamlit remembers
+       the sidebar as collapsed. */
+    transform: none !important;
+    visibility: visible !important;
+    opacity: 1 !important;
     background: linear-gradient(
         180deg,
         rgba(189, 226, 241, 0.98) 0%,
@@ -174,8 +180,11 @@ section[data-testid="stSidebar"] div[data-testid="stSidebarHeader"] {
     display: none !important;
 }
 
+/* Desktop navigation is intentionally locked open. */
 div[data-testid="collapsedControl"],
-div[data-testid="stSidebarCollapsedControl"] {
+div[data-testid="stSidebarCollapsedControl"],
+div[data-testid="stSidebarCollapseButton"],
+[data-testid="stSidebarCollapseButton"] {
     display: none !important;
 }
 
@@ -397,10 +406,31 @@ body,
     display: none;
 }
 
+
+@media (min-width: 901px) {
+    section[data-testid="stSidebar"],
+    section[data-testid="stSidebar"][data-collapsed="true"],
+    section[data-testid="stSidebar"][aria-expanded="false"] {
+        display: block !important;
+        width: 285px !important;
+        min-width: 285px !important;
+        max-width: 285px !important;
+        transform: none !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+    }
+}
+
 /* ===============================
    PHONE + TABLET ENGINE
 ================================ */
 @media (max-width: 900px) {
+    div[data-testid="collapsedControl"],
+    div[data-testid="stSidebarCollapsedControl"] {
+        display: none !important;
+    }
+
     .mk-app-header {
         margin: 0 0 1.5rem 0 !important;
         padding: 0.85rem 0.95rem !important;

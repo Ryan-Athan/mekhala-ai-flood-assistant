@@ -100,7 +100,7 @@ def _calculate() -> None:
         weights = {"rainfall":.24,"weather_worse":.12,"area_type":.14,"coast_distance":.10,"river_control":.14,"dam_condition":.13,"drainage_quality":.13}
         score = sum(CONTROL_CONFIG[k]["risk_scores"][st.session_state.frp_inputs[k]] * w for k,w in weights.items())
         p = int(round(score))
-        label = "Low Risk" if p < 40 else "Medium Risk" if p < 70 else "High Risk"
+        label = "Low Risk" if p < 45 else "Medium Risk" if p < 55 else "High Risk"
         st.session_state.prediction_result = {"probability":p,"risk_label":label,"confidence":88,"predicted_peak":"Monitor conditions","explanation":f"Estimated flood risk is {p}% based on the selected local conditions.","actions":[]}
 
 

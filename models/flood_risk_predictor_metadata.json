@@ -1,8 +1,10 @@
 {
-  "model_name": "FloodMind Flood Risk Predictor Regression Model",
-  "model_file": "models/flood_risk_predictor_model.pkl",
-  "model_type": "Polynomial Ridge Regression",
-  "created_at": "2026-07-09T07:26:17.488863Z",
+  "model_name": "Mekhala Flood Risk Predictor - Monotonic Regression",
+  "model_type": "HistGradientBoostingRegressor with monotonic constraints",
+  "sklearn_version": "1.9.0",
+  "rows": 1097096,
+  "train_rows": 877676,
+  "test_rows": 219420,
   "features": [
     "rainfall",
     "land_drainage",
@@ -13,6 +15,28 @@
     "coastal_risk"
   ],
   "target": "flood_probability",
+  "feature_target_pearson_correlations": {
+    "rainfall": 0.18894083739555478,
+    "land_drainage": 0.1875711032519369,
+    "river_mgmt": 0.1870191194617025,
+    "storm_freq": 0.18453990718492833,
+    "dam_quality": 0.18778007417158998,
+    "drainage": 0.1791933067597744,
+    "coastal_risk": 0.17763498454208604
+  },
+  "regression": {
+    "mae": 0.03559265306153219,
+    "rmse": 0.04410586766259928,
+    "r2_score": 0.2560565866495236,
+    "prediction_min": 0.3794984983672159,
+    "prediction_max": 0.6378704998562355
+  },
+  "risk_band_classification": {
+    "accuracy": 0.6858308267250023,
+    "balanced_accuracy": 0.3949119242579778,
+    "macro_f1": 0.3915164697905957,
+    "weighted_f1": 0.6036474705977828
+  },
   "risk_thresholds": {
     "Low Risk": "flood_probability < 0.45",
     "Medium Risk": "0.45 <= flood_probability < 0.55",
@@ -29,66 +53,59 @@
       "coastal_risk"
     ],
     "target": "flood_probability",
-    "ui_to_feature_mapping": {
-      "Rainfall Level": "rainfall",
-      "Weather getting worse?": "storm_freq",
-      "Area Type": "land_drainage",
-      "Distance to coast": "coastal_risk",
-      "River control": "river_mgmt",
-      "Dam condition": "dam_quality",
-      "Drainage quality": "drainage"
+    "ui_key_to_feature_mapping": {
+      "rainfall": "rainfall",
+      "weather_worse": "storm_freq",
+      "area_type": "land_drainage",
+      "coast_distance": "coastal_risk",
+      "river_control": "river_mgmt",
+      "dam_condition": "dam_quality",
+      "drainage_quality": "drainage"
     },
-    "feature_to_ui_mapping": {
-      "rainfall": "Rainfall Level",
-      "storm_freq": "Weather getting worse?",
-      "land_drainage": "Area Type",
-      "coastal_risk": "Distance to coast",
-      "river_mgmt": "River control",
-      "dam_quality": "Dam condition",
-      "drainage": "Drainage quality"
+    "ui_value_to_quantile": {
+      "rainfall": {
+        "0": "q05",
+        "1": "q25",
+        "2": "q75",
+        "3": "q95"
+      },
+      "weather_worse": {
+        "0": "q05",
+        "1": "q50",
+        "2": "q95",
+        "3": "q50"
+      },
+      "area_type": {
+        "0": "q95",
+        "1": "q50",
+        "2": "q05",
+        "3": "q50"
+      },
+      "coast_distance": {
+        "0": "q05",
+        "1": "q50",
+        "2": "q95",
+        "3": "q50"
+      },
+      "river_control": {
+        "0": "q95",
+        "1": "q50",
+        "2": "q05",
+        "3": "q50"
+      },
+      "dam_condition": {
+        "0": "q95",
+        "1": "q50",
+        "2": "q05",
+        "3": "q50"
+      },
+      "drainage_quality": {
+        "0": "q95",
+        "1": "q50",
+        "2": "q05",
+        "3": "q50"
+      }
     },
-    "slider_index_to_quantile_strategy": {
-      "0": "q05 / safest-lowest option",
-      "1": "q25 / moderate-low option",
-      "2": "q75 / moderate-high option",
-      "3": "q95 / highest/unknown-risk option"
-    }
-  },
-  "metrics": {
-    "created_at": "2026-07-09T07:26:17.488863Z",
-    "dataset_rows_after_cleaning": 1066034,
-    "train_rows": 852827,
-    "test_rows": 213207,
-    "feature_count": 7,
-    "target": "flood_probability",
-    "model_type": "PolynomialFeatures(degree=2) + Ridge Regression",
-    "regression": {
-      "mae": 0.03566595911979675,
-      "rmse": 0.04416322456626424,
-      "r2_score": 0.2560592293739319,
-      "target_mean": 0.504546046257019,
-      "target_std": 0.05123899132013321,
-      "target_min": 0.2849999964237213,
-      "target_max": 0.7250000238418579,
-      "prediction_min": 0.3954610228538513,
-      "prediction_max": 0.6656848192214966
-    },
-    "risk_band_thresholds": {
-      "Low Risk": "flood_probability < 0.45",
-      "Medium Risk": "0.45 <= flood_probability < 0.55",
-      "High Risk": "flood_probability >= 0.55"
-    },
-    "risk_band_classification": {
-      "accuracy": 0.6844475087590933,
-      "balanced_accuracy": 0.3905243041502988,
-      "macro_f1": 0.3831025501373571,
-      "weighted_f1": 0.5997775533033617
-    }
-  },
-  "notes": [
-    "This model predicts flood_probability as a decimal from 0 to 1.",
-    "The current dataset contains processed/scaled feature values.",
-    "The model is designed for the Flood Risk Predictor page, not Image Analysis or Chatbot.",
-    "Retrain locally with the included script to avoid scikit-learn version mismatch warnings."
-  ]
+    "unknown_strategy": "q50 neutral"
+  }
 }

@@ -24,7 +24,7 @@ except Exception:
 AI_NAME = "Mekhala"
 AI_DISPLAY_NAME = "Mekhala AI"
 USER_ICON = "👤"
-CHAT_ENGINE_VERSION = "mekhala_guarded_rag_multilingual_v6"
+CHAT_ENGINE_VERSION = "mekhala_15lang_action_routing_v11"
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 LOGO_PATH = PROJECT_ROOT / "assets" / "mekhala_logo.png"
@@ -248,11 +248,6 @@ def _guardrail_response(user_message: str) -> Optional[Dict[str, str]]:
     return result if isinstance(result, dict) else None
 
 def _get_mekhala_response(user_message: str, history: List[Dict[str, str]]) -> Dict[str, str]:
-    """Apply strict FloodMind/Mekhala scope before calling the base chatbot engine."""
-    guard = _guardrail_response(user_message)
-    if guard is not None:
-        return guard
-
     language = _detect_language_simple(user_message)
 
     result = _base_get_flood_assistant_response(
@@ -267,7 +262,6 @@ def _get_mekhala_response(user_message: str, history: List[Dict[str, str]]) -> D
     if not answer:
         answer = SCOPE_GUIDANCE_BY_LANG.get(language, SCOPE_GUIDANCE_EN)
 
-    # If base engine answers English to a non-English flood question, translate it back.
     if language != "en" and _looks_mostly_english(answer):
         translated = _translate_text(answer, language)
         if translated:

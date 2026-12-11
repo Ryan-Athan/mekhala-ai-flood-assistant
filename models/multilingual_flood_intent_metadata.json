@@ -1,0 +1,26 @@
+{
+  "model_name": "Mekhala Multilingual Flood Intent Classifier",
+  "model_type": "TF-IDF (word + character n-grams) + LinearSVC",
+  "languages": [
+    "en",
+    "my",
+    "ja"
+  ],
+  "training_rows": 620,
+  "training_dataset": "data\\chatbot_eval\\chatbot_intent_training_augmented.csv",
+  "intents": [
+    "causes",
+    "cleanup",
+    "during_flood",
+    "electricity_safety",
+    "emergency_kit",
+    "evacuation",
+    "home_protection",
+    "medical_help",
+    "off_topic",
+    "road_safety",
+    "safe_water",
+    "warning_signs"
+  ],
+  "uncertainty_margin_threshold": 0.22
+}

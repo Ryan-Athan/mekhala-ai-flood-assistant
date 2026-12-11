@@ -5,6 +5,8 @@ from typing import Any
 
 import requests
 import streamlit as st
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 DEFAULT_LATITUDE = 19.7633
 DEFAULT_LONGITUDE = 96.0785
@@ -142,40 +144,57 @@ def reverse_geocode_location(latitude: float, longitude: float) -> dict[str, Any
             "latitude": lat, "longitude": lon}
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def get_realtime_weather(
-    latitude: float = DEFAULT_LATITUDE,
-    longitude: float = DEFAULT_LONGITUDE,
-    location_name: str = DEFAULT_LOCATION_NAME,
-    forecast_days: int = 4,
+def _weather_session() -> requests.Session:
+    """Create a short-lived HTTP session with retry support."""
+    session = requests.Session()
+    retry = Retry(
+        total=2,
+        connect=2,
+        read=2,
+        status=2,
+        backoff_factor=0.45,
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset({"GET"}),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.headers.update(
+        {
+            "User-Agent": "Mekhala-AI-Flood-Assistant/1.0 (university project)",
+            "Accept": "application/json",
+        }
+    )
+    return session
+
+
+def _parse_weather_payload(
+    payload: dict[str, Any],
+    location_name: str,
+    forecast_days: int,
 ) -> dict[str, Any]:
-    """Get current conditions and up to 14 forecast days from Open-Meteo."""
-    forecast_days = max(1, min(14, int(forecast_days)))
-    params = {
-        "latitude": latitude,
-        "longitude": longitude,
-        "current": "temperature_2m,relative_humidity_2m,precipitation,rain,weather_code,wind_speed_10m",
-        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max",
-        "forecast_days": forecast_days,
-        "timezone": "auto",
-    }
-    try:
-        response = requests.get("https://api.open-meteo.com/v1/forecast", params=params, timeout=8)
-        response.raise_for_status()
-        payload = response.json()
-        current, daily = payload.get("current", {}), payload.get("daily", {})
-        condition, icon = _weather_label(int(current.get("weather_code", 3)))
-        days = []
-        times = daily.get("time", [])
-        codes = daily.get("weather_code", [])
-        probs = daily.get("precipitation_probability_max", [])
-        sums = daily.get("precipitation_sum", [])
-        maxs = daily.get("temperature_2m_max", [])
-        mins = daily.get("temperature_2m_min", [])
-        for i, date_text in enumerate(times[:forecast_days]):
-            code = int(codes[i]) if i < len(codes) else 3
-            day_condition, day_icon = _weather_label(code)
-            days.append({
+    current = payload.get("current", {}) or {}
+    daily = payload.get("daily", {}) or {}
+
+    if not daily.get("time"):
+        raise ValueError("Open-Meteo returned no daily forecast data.")
+
+    current_code = int(current.get("weather_code", 3) or 3)
+    condition, icon = _weather_label(current_code)
+
+    days: list[dict[str, Any]] = []
+    times = daily.get("time", []) or []
+    codes = daily.get("weather_code", []) or []
+    probs = daily.get("precipitation_probability_max", []) or []
+    sums = daily.get("precipitation_sum", []) or []
+    maxs = daily.get("temperature_2m_max", []) or []
+    mins = daily.get("temperature_2m_min", []) or []
+
+    for i, date_text in enumerate(times[:forecast_days]):
+        code = int(codes[i]) if i < len(codes) and codes[i] is not None else 3
+        day_condition, day_icon = _weather_label(code)
+        days.append(
+            {
                 "date": date_text,
                 "day": datetime.fromisoformat(date_text).strftime("%a"),
                 "icon": day_icon,
@@ -185,25 +204,166 @@ def get_realtime_weather(
                 "rain_mm": round(float(sums[i] or 0), 1) if i < len(sums) else 0.0,
                 "temp_max": round(float(maxs[i] or 0)) if i < len(maxs) else 0,
                 "temp_min": round(float(mins[i] or 0)) if i < len(mins) else 0,
-            })
-        rain_now = float(current.get("rain", 0) or 0)
-        today_prob = days[0]["rain_probability"] if days else 0
-        if rain_now > 10 or today_prob >= 80:
-            status = "Heavy rain expected"
-        elif rain_now > 2 or today_prob >= 55:
-            status = "Rain possible"
-        elif float(current.get("precipitation", 0) or 0) > 0:
-            status = "Light rain nearby"
-        else:
-            status = condition
-        return {
-            "ok": True, "location": location_name,
-            "temperature": round(float(current.get("temperature_2m", 0) or 0)),
-            "humidity": int(current.get("relative_humidity_2m", 0) or 0),
-            "wind_speed": round(float(current.get("wind_speed_10m", 0) or 0), 1),
-            "condition": condition, "icon": icon, "status": status, "days": days,
-        }
+            }
+        )
+
+    if not days:
+        raise ValueError("Open-Meteo returned an empty forecast.")
+
+    rain_now = float(current.get("rain", 0) or 0)
+    precipitation_now = float(current.get("precipitation", 0) or 0)
+    today_prob = days[0]["rain_probability"]
+
+    if rain_now > 10 or today_prob >= 80:
+        status = "Heavy rain expected"
+    elif rain_now > 2 or today_prob >= 55:
+        status = "Rain possible"
+    elif precipitation_now > 0:
+        status = "Light rain nearby"
+    else:
+        status = condition
+
+    return {
+        "ok": True,
+        "location": location_name,
+        "temperature": round(float(current.get("temperature_2m", 0) or 0)),
+        "humidity": int(current.get("relative_humidity_2m", 0) or 0),
+        "wind_speed": round(float(current.get("wind_speed_10m", 0) or 0), 1),
+        "condition": condition,
+        "icon": icon,
+        "status": status,
+        "days": days,
+        "source": "Open-Meteo",
+    }
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _fetch_weather_success_cached(
+    latitude: float,
+    longitude: float,
+    location_name: str,
+    forecast_days: int,
+) -> dict[str, Any]:
+    """Fetch weather.
+
+    This helper raises on failure. Streamlit therefore does not keep an
+    `ok=False` response in the 10-minute success cache.
+    """
+    forecast_days = max(1, min(14, int(forecast_days)))
+    session = _weather_session()
+
+    full_params = {
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "current": (
+            "temperature_2m,relative_humidity_2m,precipitation,"
+            "rain,weather_code,wind_speed_10m"
+        ),
+        "daily": (
+            "weather_code,temperature_2m_max,temperature_2m_min,"
+            "precipitation_sum,precipitation_probability_max"
+        ),
+        "forecast_days": forecast_days,
+        "timezone": "auto",
+    }
+
+    first_error = ""
+    try:
+        response = session.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params=full_params,
+            timeout=(4, 12),
+        )
+        if response.status_code >= 400:
+            raise requests.HTTPError(
+                f"Open-Meteo HTTP {response.status_code}: {response.text[:220]}"
+            )
+        return _parse_weather_payload(
+            response.json(),
+            location_name,
+            forecast_days,
+        )
     except Exception as error:
-        return {"ok": False, "location": location_name, "temperature": 0, "humidity": 0,
-                "wind_speed": 0, "condition": "Weather unavailable", "icon": "☁️",
-                "status": "Weather data unavailable", "days": [], "error": str(error)}
+        first_error = str(error)
+
+    # Fallback request:
+    # Regional Forecast primarily needs the daily fields. If the full
+    # current+daily request fails, retry with a smaller daily-only payload.
+    daily_only_params = {
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+        "daily": (
+            "weather_code,temperature_2m_max,temperature_2m_min,"
+            "precipitation_sum,precipitation_probability_max"
+        ),
+        "forecast_days": forecast_days,
+        "timezone": "auto",
+    }
+
+    try:
+        response = session.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params=daily_only_params,
+            timeout=(4, 12),
+        )
+        if response.status_code >= 400:
+            raise requests.HTTPError(
+                f"Open-Meteo fallback HTTP {response.status_code}: "
+                f"{response.text[:220]}"
+            )
+
+        result = _parse_weather_payload(
+            response.json(),
+            location_name,
+            forecast_days,
+        )
+        result["status"] = "Forecast available"
+        result["source"] = "Open-Meteo daily fallback"
+        result["current_data_available"] = False
+        return result
+    except Exception as fallback_error:
+        raise RuntimeError(
+            "Weather request failed. "
+            f"Primary: {first_error} | Fallback: {fallback_error}"
+        ) from fallback_error
+
+
+def get_realtime_weather(
+    latitude: float = DEFAULT_LATITUDE,
+    longitude: float = DEFAULT_LONGITUDE,
+    location_name: str = DEFAULT_LOCATION_NAME,
+    forecast_days: int = 4,
+) -> dict[str, Any]:
+    """Get current conditions and up to 14 forecast days from Open-Meteo.
+
+    Successful responses are cached for 10 minutes.
+    Failed responses are NOT cached.
+    """
+    forecast_days = max(1, min(14, int(forecast_days)))
+
+    try:
+        return _fetch_weather_success_cached(
+            round(float(latitude), 5),
+            round(float(longitude), 5),
+            str(location_name or DEFAULT_LOCATION_NAME),
+            forecast_days,
+        )
+    except Exception as error:
+        return {
+            "ok": False,
+            "location": location_name,
+            "temperature": 0,
+            "humidity": 0,
+            "wind_speed": 0,
+            "condition": "Weather unavailable",
+            "icon": "☁️",
+            "status": "Weather data unavailable",
+            "days": [],
+            "error": str(error),
+            "source": "Open-Meteo",
+        }
+
+
+def clear_weather_cache() -> None:
+    """Clear only the weather-success cache."""
+    _fetch_weather_success_cached.clear()

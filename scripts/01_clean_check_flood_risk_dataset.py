@@ -15,9 +15,9 @@ EXPECTED_COLUMNS = ["rainfall", "land_drainage", "river_mgmt", "storm_freq", "da
 FEATURE_COLUMNS = EXPECTED_COLUMNS[:-1]
 
 def risk_label(probability: float) -> str:
-    if probability < 0.40:
+    if probability < 0.45:
         return "Low Risk"
-    if probability < 0.70:
+    if probability < 0.55:
         return "Medium Risk"
     return "High Risk"
 
